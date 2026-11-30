@@ -1,6 +1,7 @@
 -- QuickPost: hover an item and press a key to post it to the Auction House
--- immediately, priced from Auctionator's (or Auctioneer's, as a fallback)
--- last scanned price, undercut by a configurable amount.
+-- immediately. Prices come from Auctionator or Auctioneer when installed,
+-- and from this addon's own live Auction House scan otherwise - no other
+-- addon is required for QuickPost to work.
 
 QuickPostDB = QuickPostDB or {}
 local db = QuickPostDB
@@ -83,6 +84,151 @@ local function IsAHOpen()
 end
 
 -- ---------------------------------------------------------------------------
+-- Timer helper, used only for the live price scan below (posting itself
+-- always stays synchronous with a real click/keypress - see PostSingleEntry).
+-- ---------------------------------------------------------------------------
+local After
+do
+    local pending = {}
+    local ticker = CreateFrame("Frame")
+    ticker:Hide()
+    ticker:SetScript("OnUpdate", function(self, elapsed)
+        for i = #pending, 1, -1 do
+            local t = pending[i]
+            t.remaining = t.remaining - elapsed
+            if t.remaining <= 0 then
+                table.remove(pending, i)
+                t.func()
+            end
+        end
+        if #pending == 0 then self:Hide() end
+    end)
+    After = function(delay, func)
+        if C_Timer and C_Timer.After then
+            C_Timer.After(delay, func)
+            return
+        end
+        table.insert(pending, { remaining = delay, func = func })
+        ticker:Show()
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Standalone live price scan: queries the Auction House directly for an
+-- item's current cheapest listing, so QuickPost works with no other pricing
+-- addon installed. Scans are inherently async (the server has to answer),
+-- so results are cached and kicked off speculatively on hover (see the
+-- tooltip hook below); if nothing's cached yet when the post key is
+-- pressed, a scan is started and the player is asked to press again
+-- shortly rather than failing outright. Mirrors Auctionator's own
+-- (working) search calls: C_AuctionHouse.SendSearchQuery/SendSellSearchQuery,
+-- read back via GetItemKeyInfo/GetCommoditySearchResultInfo/
+-- GetItemSearchResultInfo.
+-- ---------------------------------------------------------------------------
+local priceCache = {}       -- [itemID] = { price = copper, time = GetTime() }
+local pendingScans = {}     -- [itemID] = true while a scan is in flight
+local CACHE_LIFETIME = 120  -- seconds
+
+local function CacheScannedPrice(itemID, price)
+    if price and price > 0 then
+        priceCache[itemID] = { price = price, time = GetTime() }
+    end
+end
+
+local function GetCachedLivePrice(itemID)
+    local entry = priceCache[itemID]
+    if entry and (GetTime() - entry.time) < CACHE_LIFETIME then
+        return entry.price
+    end
+    return nil
+end
+
+local scanFrame
+if NewAH then
+    scanFrame = CreateFrame("Frame")
+    scanFrame:RegisterEvent("ITEM_SEARCH_RESULTS_UPDATED")
+    scanFrame:RegisterEvent("COMMODITY_SEARCH_RESULTS_UPDATED")
+    scanFrame:SetScript("OnEvent", function(self, event, arg1)
+        if event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
+            local itemID = arg1
+            if not itemID or not pendingScans[itemID] then return end
+            if not C_AuctionHouse.HasFullCommoditySearchResults(itemID) then return end
+            pendingScans[itemID] = nil
+            local qty = C_AuctionHouse.GetCommoditySearchResultsQuantity(itemID)
+            if qty and qty > 0 then
+                local result = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, 1)
+                if result then
+                    CacheScannedPrice(itemID, result.unitPrice)
+                end
+            end
+        elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
+            local itemKey = arg1
+            local itemID = itemKey and itemKey.itemID
+            if not itemID or not pendingScans[itemID] then return end
+            if not C_AuctionHouse.HasFullItemSearchResults(itemKey) then return end
+            pendingScans[itemID] = nil
+            local qty = C_AuctionHouse.GetItemSearchResultsQuantity(itemKey)
+            if qty and qty > 0 then
+                local result = C_AuctionHouse.GetItemSearchResultInfo(itemKey, 1)
+                if result then
+                    local price = (result.buyoutAmount and result.buyoutAmount > 0) and result.buyoutAmount or result.bidAmount
+                    CacheScannedPrice(itemID, price)
+                end
+            end
+        end
+    end)
+end
+
+-- Item key info isn't always cached client-side the first time an item is
+-- seen - retry briefly rather than giving up on the very first attempt.
+local function StartLiveScan(itemID)
+    if not (NewAH and C_AuctionHouse.GetItemKeyInfo) then return end
+    if pendingScans[itemID] or GetCachedLivePrice(itemID) then return end
+
+    local itemKey = C_AuctionHouse.MakeItemKey(itemID)
+    local attempts = 0
+
+    local function TrySend()
+        attempts = attempts + 1
+        local ok, info = pcall(C_AuctionHouse.GetItemKeyInfo, itemKey)
+        if ok and info then
+            pendingScans[itemID] = true
+            if info.isCommodity then
+                pcall(C_AuctionHouse.SendSearchQuery, itemKey, { { sortOrder = 0, reverseSort = false } }, true)
+            else
+                local sendFunc = C_AuctionHouse.SendSellSearchQuery or C_AuctionHouse.SendSearchQuery
+                pcall(sendFunc, itemKey, { { sortOrder = 4, reverseSort = false } }, true)
+            end
+        elseif attempts < 10 then
+            After(0.2, TrySend)
+        end
+    end
+
+    TrySend()
+end
+
+-- Speculative prefetch: kick off a scan as soon as you hover an item that
+-- has no price yet, so it's often already cached by the time you decide to
+-- press the post key. No tooltip text is added - this only runs in the
+-- background.
+local function OnHoverItem(tt)
+    if not IsAHOpen() then return end
+    local _, link = tt:GetItem()
+    if not link then return end
+    local itemID = GetItemIDFromLink(link)
+    if not itemID then return end
+    StartLiveScan(itemID)
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip)
+        if tooltip == GameTooltip then OnHoverItem(tooltip) end
+    end)
+elseif GameTooltip.HasScript and GameTooltip:HasScript("OnTooltipSetItem") then
+    GameTooltip:HookScript("OnTooltipSetItem", OnHoverItem)
+end
+
+-- ---------------------------------------------------------------------------
 -- Money formatting: gold/silver/copper text, not raw copper numbers.
 -- ---------------------------------------------------------------------------
 local function FormatMoney(copper)
@@ -98,9 +244,9 @@ local function FormatMoney(copper)
 end
 
 -- ---------------------------------------------------------------------------
--- Pricing: Auctionator's last-scanned price first (it actively scans this
--- client's modern AH), Auctioneer's market value as a fallback. Both return
--- a single per-unit copper price, which we then undercut.
+-- Pricing: Auctionator's last-scanned price first, Auctioneer's market value
+-- next, this addon's own live AH scan last (see above) - whichever is
+-- available returns a single per-unit copper price, which we then undercut.
 --
 -- Retail/Cata require whole-silver bid/buyout/unit-price values and silently
 -- reject odd copper amounts; this client's "Forever" flavor does not
@@ -125,7 +271,7 @@ local function NormalizePrice(copper)
     return RoundToSilver(copper)
 end
 
-local function GetScannedPrice(link)
+local function GetScannedPrice(link, itemID)
     if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemLink then
         local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemLink, "QuickPost", link)
         if ok and price and price > 0 then
@@ -136,6 +282,12 @@ local function GetScannedPrice(link)
         local ok, midpoint = pcall(AucAdvanced.API.GetMarketValue, link)
         if ok and midpoint and midpoint > 0 then
             return midpoint, "Auctioneer"
+        end
+    end
+    if itemID then
+        local cached = GetCachedLivePrice(itemID)
+        if cached then
+            return cached, "live scan"
         end
     end
     return nil, nil
@@ -154,10 +306,10 @@ local function UndercutPrice(price)
     return normalized
 end
 
-local function ComputePrice(link)
-    local price, source = GetScannedPrice(link)
+local function ComputePrice(link, itemID)
+    local price, source = GetScannedPrice(link, itemID)
     if not price then
-        return nil, nil, "no Auctionator/Auctioneer price data for this item"
+        return nil, nil, "no price data yet for this item"
     end
     return UndercutPrice(price), source
 end
@@ -231,7 +383,7 @@ local function CallPostFunc(postFunc, confirmFunc, ...)
 end
 
 local function PostSingleEntry(entry)
-    local unitPrice, source, reason = ComputePrice(entry.link)
+    local unitPrice, source, reason = ComputePrice(entry.link, entry.itemID)
     if not unitPrice then
         return nil, nil, nil, reason
     end
@@ -313,7 +465,12 @@ function QuickPost_PostHoveredKey()
     local ok, err, detail, skipReason = PostSingleEntry(entry)
 
     if skipReason then
-        print(WARN .. ("Couldn't post %s - %s."):format(entry.link, skipReason))
+        if NewAH then
+            StartLiveScan(itemID)
+            print(WARN .. ("No price data yet for %s - checking the Auction House now, press this key again in a couple of seconds."):format(entry.link))
+        else
+            print(WARN .. ("Couldn't post %s - %s."):format(entry.link, skipReason))
+        end
     elseif ok then
         print(PREFIX .. ("Posted %s %s."):format(entry.link, detail))
     else
@@ -360,7 +517,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Hover an item at the Auction House and press the key below to post it immediately, priced from Auctionator/Auctioneer's last scanned price.")
+    subtitle:SetText("Hover an item at the Auction House and press the key below to post it immediately. Prices come from Auctionator/Auctioneer if installed, or from QuickPost's own live Auction House scan otherwise.")
 
     -- Keybind capture
     local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")

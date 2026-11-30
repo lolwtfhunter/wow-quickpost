@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## IconTexture: Interface\Icons\INV_Misc_PocketWatch_01
 ## Title: Quick Post
-## Notes: Hover an item at the Auction House and press a key to post it instantly, priced from Auctionator/Auctioneer's last scanned price.
+## Notes: Hover an item at the Auction House and press a key to post it instantly. Works standalone, with a built-in live price scan; uses Auctionator/Auctioneer's price data instead if either is installed.
 ## Author: You
 ## Version: 1.0
 ## SavedVariables: QuickPostDB
