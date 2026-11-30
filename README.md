@@ -1,10 +1,13 @@
 # AH QuickPost
 
+Two independent features in one addon: quick Auction House posting, and
+quick mailing of flagged items to an alt. Neither depends on the other.
+
+## AH QuickPost (Auction House)
+
 Hover an item at the Auction House and press a key (default `END`) to post it
 immediately - priced automatically, undercut by a configurable amount. Works
 standalone - no other addon required.
-
-## Features
 
 - One keypress posts the hovered item - no dragging it into a sell slot, no
   typing a price.
@@ -21,18 +24,52 @@ standalone - no other addon required.
   tooltips for every setting - set the post key(s), auction duration, and
   undercut amount without editing saved variables by hand.
 
-## Requirements
-
-None. [Auctionator](https://www.curseforge.com/wow/addons/auctionator) and/or
-[Auctioneer (Auc-Advanced)](https://www.curseforge.com/wow/addons/auctioneer)
+Requirements: none. [Auctionator](https://www.curseforge.com/wow/addons/auctionator)
+and/or [Auctioneer (Auc-Advanced)](https://www.curseforge.com/wow/addons/auctioneer)
 are used for pricing if installed, but AH QuickPost scans the Auction House
 itself otherwise.
 
-## Commands
+### Commands
 
 - `/qp post` - post whatever item is currently under your cursor.
-- `/qp duration <1|2|3>` - set auction duration (12h/24h/48h).
+- `/qp duration <1|2|3>` - set auction duration.
 - `/qp undercut <copper>` - set how much to undercut the scanned price by.
 - `/qp options` - open the Options panel.
 
 `/ahqp` and `/quickpost` also work as aliases for `/qp`.
+
+## AH QuickMail (mailing items to an alt)
+
+Flag items anywhere - while out gathering, looting a dungeon, wherever - then
+at any mailbox, attach all of them to outgoing mail in one click and send
+them off to whichever alt you use as a bank or auction character.
+
+- Hover any item and press a key (default `HOME`) to flag or unflag it for
+  mailing. Works anywhere, not just at a mailbox. Flags are per-character,
+  stored by item ID (not bag slot), so they survive inventory shuffling and
+  cover anything you pick up later too - and they persist across sessions
+  until you unflag them.
+- Flagged items get a small mail-icon overlay on their bag slot (on Blizzard's
+  default bag buttons, and any bag addon that still reuses them) and a
+  "Flagged for Mail" line in their tooltip either way.
+- Opening the Send Mail tab at a mailbox shows a small "AH QuickMail" panel
+  next to it with a live flagged-item count and a **Fill Mail** button, which
+  attaches flagged items to the message - one stack per attachment slot,
+  starting from the first empty slot so it won't overwrite anything you
+  attached by hand.
+- The recipient name is remembered automatically - whatever you last typed
+  into the Send Mail recipient box is pre-filled next time, so you're not
+  retyping your alt's name every trip.
+- If you have more flagged items than fit in one message, Fill Mail attaches
+  as many as it can and tells you how many are left over. Send that message,
+  open a new one to the same recipient, and press Fill Mail again to pick up
+  where it left off - repeat until everything's sent.
+
+### Commands
+
+- `/qm fill` - same as the Fill Mail button (must be at the Send Mail tab).
+- `/qm clear` - clear all mail flags on this character.
+- `/qm flagged` - print how many items are currently flagged.
+- `/qm options` - open the Options panel.
+
+`/ahqm` also works as an alias for `/qm`.

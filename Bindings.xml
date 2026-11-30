@@ -2,4 +2,7 @@
     <Binding name="AHQUICKPOST_POST" header="BINDING_HEADER_AHQUICKPOST">
         AHQuickPost_PostHoveredKey()
     </Binding>
+    <Binding name="AHQUICKMAIL_TOGGLEFLAG" header="BINDING_HEADER_AHQUICKMAIL">
+        AHQuickMail_ToggleFlagHoveredKey()
+    </Binding>
 </Bindings>
