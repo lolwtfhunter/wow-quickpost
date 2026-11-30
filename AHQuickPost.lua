@@ -21,10 +21,29 @@ local ERR = "|cffff4444AH QuickPost:|r "
 -- C_Container with a different GetContainerItemInfo return shape.
 -- ---------------------------------------------------------------------------
 local function GetNumSlots(bag)
+    local ok, result
     if C_Container and C_Container.GetContainerNumSlots then
-        return C_Container.GetContainerNumSlots(bag)
+        ok, result = pcall(C_Container.GetContainerNumSlots, bag)
+    else
+        ok, result = pcall(GetContainerNumSlots, bag)
     end
-    return GetContainerNumSlots(bag)
+    return ok and result or nil
+end
+
+-- Rather than assuming only bags 0..NUM_BAG_SLOTS exist, probe every index
+-- in the known container range and keep only the ones that actually report
+-- slots for this character right now - covers the backpack, every equipped
+-- bag, the Reagent Bag, and anything else at one of these indices,
+-- regardless of name or expansion.
+local function GetBagIndices()
+    local bags = {}
+    for i = 0, 12 do
+        local numSlots = GetNumSlots(i)
+        if numSlots and numSlots > 0 then
+            table.insert(bags, i)
+        end
+    end
+    return bags
 end
 
 local function GetItemIDFromLink(link)
@@ -403,7 +422,7 @@ local function ComputeQuantity(entry)
 end
 
 local function FindBagSlotForItem(itemID)
-    for bag = 0, NUM_BAG_SLOTS do
+    for _, bag in ipairs(GetBagIndices()) do
         local slots = GetNumSlots(bag)
         if slots then
             for slot = 1, slots do

@@ -20,10 +20,13 @@ local ERR = "|cffff4444AH QuickMail:|r "
 -- Bag API shim (own copy, not shared with AHQuickPost.lua on purpose).
 -- ---------------------------------------------------------------------------
 local function GetNumSlots(bag)
+    local ok, result
     if C_Container and C_Container.GetContainerNumSlots then
-        return C_Container.GetContainerNumSlots(bag)
+        ok, result = pcall(C_Container.GetContainerNumSlots, bag)
+    else
+        ok, result = pcall(GetContainerNumSlots, bag)
     end
-    return GetContainerNumSlots(bag)
+    return ok and result or nil
 end
 
 local function GetItemIDFromLink(link)
@@ -60,18 +63,20 @@ local function PickupSlot(bag, slot)
     end
 end
 
--- NUM_BAG_SLOTS alone (backpack + the 4 equipped bag slots) misses the
--- Reagent Bag, a separate container index - without this, items that get
--- auto-sorted into the Reagent Bag by a bag addon silently stop being found,
--- even though they're still flagged and still in your bags.
+-- Rather than guessing which bag indices exist (named constants like
+-- REAGENTBAG_CONTAINER may not exist on every client flavor, and a fixed
+-- NUM_BAG_SLOTS range misses the Reagent Bag and any other non-standard
+-- bag type), probe every index in the known container range and keep only
+-- the ones that actually report slots for this character right now. Covers
+-- the backpack, every equipped bag, the Reagent Bag, and anything else
+-- that shows up at one of these indices, regardless of name or expansion.
 local function GetBagIndices()
     local bags = {}
-    for i = 0, NUM_BAG_SLOTS do
-        table.insert(bags, i)
-    end
-    local reagentBag = REAGENTBAG_CONTAINER or (Enum and Enum.BagIndex and Enum.BagIndex.Reagentbag)
-    if reagentBag then
-        table.insert(bags, reagentBag)
+    for i = 0, 12 do
+        local numSlots = GetNumSlots(i)
+        if numSlots and numSlots > 0 then
+            table.insert(bags, i)
+        end
     end
     return bags
 end
