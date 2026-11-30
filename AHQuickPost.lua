@@ -27,13 +27,26 @@ local function GetNumSlots(bag)
     return GetContainerNumSlots(bag)
 end
 
+local function GetItemIDFromLink(link)
+    if not link then return nil end
+    if C_Item and C_Item.GetItemInfoInstant then
+        return C_Item.GetItemInfoInstant(link)
+    end
+    return GetItemInfoInstant(link)
+end
+
+-- Falls back to deriving itemID from the slot's hyperlink if the container
+-- API's own itemID field comes back empty, hedging against this client's
+-- container-info compatibility shim not fully populating it.
 local function GetSlotInfo(bag, slot)
     if C_Container and C_Container.GetContainerItemInfo then
         local info = C_Container.GetContainerItemInfo(bag, slot)
         if not info then return nil end
-        return info.itemID, info.stackCount, info.hyperlink
+        local itemID = info.itemID or GetItemIDFromLink(info.hyperlink)
+        return itemID, info.stackCount, info.hyperlink
     end
     local _, count, _, _, _, _, link, _, _, itemID = GetContainerItemInfo(bag, slot)
+    itemID = itemID or GetItemIDFromLink(link)
     if not itemID then return nil end
     return itemID, count, link
 end
@@ -44,13 +57,6 @@ local function PickupSlot(bag, slot)
     else
         PickupContainerItem(bag, slot)
     end
-end
-
-local function GetItemIDFromLink(link)
-    if C_Item and C_Item.GetItemInfoInstant then
-        return C_Item.GetItemInfoInstant(link)
-    end
-    return GetItemInfoInstant(link)
 end
 
 local function GetItemClassID(link)

@@ -26,13 +26,28 @@ local function GetNumSlots(bag)
     return GetContainerNumSlots(bag)
 end
 
+local function GetItemIDFromLink(link)
+    if not link then return nil end
+    if C_Item and C_Item.GetItemInfoInstant then
+        return C_Item.GetItemInfoInstant(link)
+    end
+    return GetItemInfoInstant(link)
+end
+
+-- The container API's own itemID field is used first, but falls back to
+-- deriving itemID from the slot's hyperlink if that field comes back empty -
+-- hedges against this client's container-info compatibility shim not fully
+-- populating itemID, which would otherwise make every bag scan come up
+-- empty even though the item (and its flag) are both still there.
 local function GetSlotInfo(bag, slot)
     if C_Container and C_Container.GetContainerItemInfo then
         local info = C_Container.GetContainerItemInfo(bag, slot)
         if not info then return nil end
-        return info.itemID, info.stackCount, info.hyperlink
+        local itemID = info.itemID or GetItemIDFromLink(info.hyperlink)
+        return itemID, info.stackCount, info.hyperlink
     end
     local _, count, _, _, _, _, link, _, _, itemID = GetContainerItemInfo(bag, slot)
+    itemID = itemID or GetItemIDFromLink(link)
     if not itemID then return nil end
     return itemID, count, link
 end
@@ -43,13 +58,6 @@ local function PickupSlot(bag, slot)
     else
         PickupContainerItem(bag, slot)
     end
-end
-
-local function GetItemIDFromLink(link)
-    if C_Item and C_Item.GetItemInfoInstant then
-        return C_Item.GetItemInfoInstant(link)
-    end
-    return GetItemInfoInstant(link)
 end
 
 -- NUM_BAG_SLOTS alone (backpack + the 4 equipped bag slots) misses the
@@ -85,18 +93,20 @@ local function CountFlagged()
 end
 
 -- Best-effort visual overlay on default container item buttons (and any bag
--- addon that still reuses Blizzard's container button frames/IDs). The
+-- addon that still reuses Blizzard's container button frames/mixins). The
 -- tooltip line below is the guaranteed-to-work indicator regardless of bag
--- UI; this overlay is a nice-to-have on top of it.
+-- UI - there's no universal "an item icon was drawn" event this can hook
+-- for a fully custom bag addon, so this overlay is a nice-to-have on top of
+-- the tooltip line, not a replacement for it.
 local overlays = setmetatable({}, { __mode = "k" })
 
 local function GetOverlay(button)
     local tex = overlays[button]
     if not tex then
         tex = button:CreateTexture(nil, "OVERLAY")
-        tex:SetTexture("Interface\\Icons\\INV_Letter_15")
-        tex:SetPoint("TOPRIGHT", button, "TOPRIGHT", -1, -1)
-        tex:SetSize(14, 14)
+        tex:SetColorTexture(1, 0.82, 0, 1) -- small gold dot, not a full icon
+        tex:SetSize(7, 7)
+        tex:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -2, 2)
         overlays[button] = tex
     end
     return tex
@@ -118,6 +128,13 @@ end
 
 if ContainerFrameItemButton_OnUpdate then
     hooksecurefunc("ContainerFrameItemButton_OnUpdate", UpdateButtonOverlay)
+end
+-- Many bag addons reposition/reskin Blizzard's container buttons without
+-- replacing their update logic, so this mixin method (added when Blizzard
+-- moved bag buttons to an OOP model) often still fires even under a
+-- heavily-customized bag UI.
+if ContainerFrameItemButtonMixin and ContainerFrameItemButtonMixin.Update then
+    pcall(hooksecurefunc, ContainerFrameItemButtonMixin, "Update", UpdateButtonOverlay)
 end
 
 local function ForceContainerRefresh()
@@ -466,11 +483,26 @@ local function BuildOptionsPanel()
     recipientLabel:SetPoint("TOPLEFT", keyHelp, "BOTTOMLEFT", 0, -28)
     recipientLabel:SetText("Default recipient:")
 
-    local recipientBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    -- Same name autocomplete/validation as Blizzard's own Send Mail
+    -- recipient box, via the shared AutoCompleteEditBoxTemplate - wrapped in
+    -- pcall since that template may not exist on every client flavor, in
+    -- which case this just falls back to a plain text box.
+    local recipientBox
+    local okTemplate = pcall(function()
+        recipientBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate, AutoCompleteEditBoxTemplate")
+    end)
+    if not okTemplate or not recipientBox then
+        recipientBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    end
     recipientBox:SetSize(160, 24)
     recipientBox:SetPoint("LEFT", recipientLabel, "RIGHT", 16, 0)
     recipientBox:SetAutoFocus(false)
     recipientBox:SetText(db.recipient or "")
+    if recipientBox.SetAutoCompleteSource and GetAutoCompleteResults then
+        pcall(recipientBox.SetAutoCompleteSource, recipientBox, GetAutoCompleteResults, {
+            include = { "friend", "guild", "account characters" },
+        })
+    end
     recipientBox:SetScript("OnEnterPressed", function(self)
         db.recipient = self:GetText()
         self:ClearFocus()
@@ -483,7 +515,7 @@ local function BuildOptionsPanel()
     recipientHelp:SetPoint("TOPLEFT", recipientLabel, "BOTTOMLEFT", 0, -4)
     recipientHelp:SetWidth(520)
     recipientHelp:SetJustifyH("LEFT")
-    recipientHelp:SetText("Auto-filled into the Send Mail recipient box whenever it's empty - type over it at the mailbox for a one-off recipient without changing this default.")
+    recipientHelp:SetText("Supports the same name autocomplete as the Send Mail recipient box. Auto-filled into that box whenever it's empty - type over it at the mailbox for a one-off recipient without changing this default.")
 
     local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     flaggedLabel:SetPoint("TOPLEFT", recipientHelp, "BOTTOMLEFT", 0, -28)
@@ -567,12 +599,23 @@ SlashCmdList["AHQUICKMAIL"] = function(msg)
 
     elseif cmd == "flagged" then
         print(PREFIX .. CountFlagged() .. " item(s) flagged for mailing.")
+        for itemID in pairs(flagged) do
+            print(PREFIX .. "  flagged itemID: " .. tostring(itemID))
+        end
+
+    elseif cmd == "debug" then
+        print(PREFIX .. "Bags scanned: " .. table.concat(GetBagIndices(), ", "))
+        local stacks = FindFlaggedStacks()
+        print(PREFIX .. #stacks .. " flagged stack(s) found in bags right now:")
+        for _, stack in ipairs(stacks) do
+            print(PREFIX .. ("  bag %d slot %d - itemID %s - %s"):format(stack.bag, stack.slot, tostring(stack.itemID), stack.link or "?"))
+        end
 
     elseif cmd == "options" or cmd == "config" then
         AHQuickMail_OpenOptions()
 
     else
-        print(PREFIX .. "Commands: /qm fill | clear | flagged | options")
+        print(PREFIX .. "Commands: /qm fill | clear | flagged | debug | options")
         print(PREFIX .. "Hover any item and press your flag keybind (default HOME) to flag/unflag it for mailing.")
     end
 end

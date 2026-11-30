@@ -56,18 +56,21 @@ them off to whichever alt you use as a bank or auction character.
   stored by item ID (not bag slot), so they survive inventory shuffling and
   cover anything you pick up later too - and they persist across sessions
   until you unflag them.
-- Flagged items get a small mail-icon overlay on their bag slot (on Blizzard's
-  default bag buttons, and any bag addon that still reuses them) and a
-  "Flagged for Mail" line in their tooltip either way.
+- Flagged items get a small gold dot on their bag slot (best-effort - works
+  on Blizzard's default bag buttons and any bag addon that still reuses
+  Blizzard's button code/mixins) plus a "Flagged for Mail" tooltip line,
+  which works regardless of bag addon since there's no way to hook a fully
+  custom bag UI's icon drawing.
 - Opening the Send Mail tab at a mailbox shows a small "AH QuickMail" panel
   next to it with a live flagged-item count and a **Fill Mail** button, which
   attaches flagged items to the message - one stack per attachment slot,
   starting from the first empty slot so it won't overwrite anything you
   attached by hand.
 - Set a default recipient in the Options panel (under AH QuickPost > Mail) -
-  it auto-fills the Send Mail recipient box whenever it's empty, so you're
-  not retyping your alt's name every trip. Typing over it at the mailbox for
-  a one-off recipient doesn't change your saved default.
+  it has the same name autocomplete as Blizzard's own Send Mail recipient
+  box, and auto-fills that box whenever it's empty, so you're not retyping
+  your alt's name every trip. Typing over it at the mailbox for a one-off
+  recipient doesn't change your saved default.
 - If you have more flagged items than fit in one message, Fill Mail attaches
   as many as it can and tells you how many are left over. Send that message,
   open a new one to the same recipient, and press Fill Mail again to pick up
@@ -77,7 +80,8 @@ them off to whichever alt you use as a bank or auction character.
 
 - `/qm fill` - same as the Fill Mail button (must be at the Send Mail tab).
 - `/qm clear` - clear all mail flags on this character.
-- `/qm flagged` - print how many items are currently flagged.
+- `/qm flagged` - print how many items are currently flagged (and their item IDs).
+- `/qm debug` - print which bags get scanned and exactly what Fill Mail finds right now.
 - `/qm options` - open the Options panel.
 
 `/ahqm` also works as an alias for `/qm`.
