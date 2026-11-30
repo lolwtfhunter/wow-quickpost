@@ -1,0 +1,7 @@
+# Local build output (see CLAUDE.md for the real release process)
+dist/
+*.zip
+
+# OS/editor cruft
+.DS_Store
+Thumbs.db
