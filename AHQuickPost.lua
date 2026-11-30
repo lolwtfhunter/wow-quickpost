@@ -1,16 +1,16 @@
--- QuickPost: hover an item and press a key to post it to the Auction House
+-- AH QuickPost: hover an item and press a key to post it to the Auction House
 -- immediately. Prices come from Auctionator or Auctioneer when installed,
 -- and from this addon's own live Auction House scan otherwise - no other
--- addon is required for QuickPost to work.
+-- addon is required for AH QuickPost to work.
 
-QuickPostDB = QuickPostDB or {}
-local db = QuickPostDB
+AHQuickPostDB = AHQuickPostDB or {}
+local db = AHQuickPostDB
 db.duration = db.duration or 2    -- 1/2/3 => 12h/24h/48h
 db.undercut = db.undercut or 1    -- copper to undercut the last scanned price by
 
-local PREFIX = "|cff33ff99QuickPost:|r "
-local WARN = "|cffffcc00QuickPost:|r "
-local ERR = "|cffff4444QuickPost:|r "
+local PREFIX = "|cff33ff99AH QuickPost:|r "
+local WARN = "|cffffcc00AH QuickPost:|r "
+local ERR = "|cffff4444AH QuickPost:|r "
 
 -- ---------------------------------------------------------------------------
 -- Bag API shim: old clients expose GetContainerNumSlots/GetContainerItemInfo/
@@ -115,10 +115,10 @@ end
 
 -- ---------------------------------------------------------------------------
 -- Standalone live price scan: queries the Auction House directly for an
--- item's current cheapest listing, so QuickPost works with no other pricing
--- addon installed. Scans are inherently async (the server has to answer),
--- so results are cached and kicked off speculatively on hover (see the
--- tooltip hook below); if nothing's cached yet when the post key is
+-- item's current cheapest listing, so AH QuickPost works with no other
+-- pricing addon installed. Scans are inherently async (the server has to
+-- answer), so results are cached and kicked off speculatively on hover (see
+-- the tooltip hook below); if nothing's cached yet when the post key is
 -- pressed, a scan is started and the player is asked to press again
 -- shortly rather than failing outright. Mirrors Auctionator's own
 -- (working) search calls: C_AuctionHouse.SendSearchQuery/SendSellSearchQuery,
@@ -273,7 +273,7 @@ end
 
 local function GetScannedPrice(link, itemID)
     if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemLink then
-        local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemLink, "QuickPost", link)
+        local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemLink, "AHQuickPost", link)
         if ok and price and price > 0 then
             return price, "Auctionator"
         end
@@ -426,7 +426,7 @@ end
 -- immediately. Works regardless of which bag/bank/mail addon is showing the
 -- item, since they all still use Blizzard's GameTooltip.
 -- ---------------------------------------------------------------------------
-function QuickPost_PostHoveredKey()
+function AHQuickPost_PostHoveredKey()
     if InCombatLockdown() then
         print(ERR .. "Can't post while in combat.")
         return
@@ -479,10 +479,13 @@ function QuickPost_PostHoveredKey()
 end
 
 -- ---------------------------------------------------------------------------
--- Keybinding entry point (see Bindings.xml)
+-- Keybinding entry point (see Bindings.xml). The binding action name,
+-- AHQUICKPOST_POST, supports up to two physical keys at once (Blizzard's own
+-- key bindings system allows any action to have a primary and a secondary
+-- key) - set both in Key Bindings, or in this addon's Options panel.
 -- ---------------------------------------------------------------------------
-BINDING_HEADER_QUICKPOST = "Quick Post"
-BINDING_NAME_QUICKPOST_POST = "Post Hovered Item"
+BINDING_HEADER_AHQUICKPOST = "AH QuickPost"
+BINDING_NAME_AHQUICKPOST_POST = "Post Hovered Item"
 
 -- Auto-assign a default key the first time this addon ever runs, so it works
 -- immediately without a trip to Key Bindings.
@@ -491,10 +494,10 @@ bindLoader:RegisterEvent("PLAYER_LOGIN")
 bindLoader:SetScript("OnEvent", function()
     if db.defaultBindSet then return end
     db.defaultBindSet = true
-    if not GetBindingKey("QUICKPOST_POST") then
-        SetBinding("END", "QUICKPOST_POST")
+    if not GetBindingKey("AHQUICKPOST_POST") then
+        SetBinding("END", "AHQUICKPOST_POST")
         SaveBindings(GetCurrentBindingSet())
-        print(PREFIX .. "Keybind set: hover an item at the Auction House and press END to post it. Change it anytime under Key Bindings > Quick Post, or this addon's Options panel.")
+        print(PREFIX .. "Keybind set: hover an item at the Auction House and press END to post it. Change it anytime under Key Bindings > AH QuickPost, or this addon's Options panel.")
     end
 end)
 
@@ -505,31 +508,49 @@ local function CaptureKeyLabel(key)
     return key or "Not Bound"
 end
 
-local function BuildOptionsPanel()
-    local panel = CreateFrame("Frame")
-    panel.name = "Quick Post"
+-- Adds a small always-visible gray description line under a control, and an
+-- on-hover tooltip with the same text, so what each option does is visible
+-- without requiring the player to already know to hover for a tooltip.
+local function AddHelpText(panel, anchorTo, text, hoverOwner)
+    local help = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    help:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -4)
+    help:SetWidth(520)
+    help:SetJustifyH("LEFT")
+    help:SetText(text)
 
-    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", 16, -16)
-    title:SetText("Quick Post")
+    if hoverOwner then
+        hoverOwner:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(text, nil, nil, nil, nil, true)
+            GameTooltip:Show()
+        end)
+        hoverOwner:HookScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+    end
 
-    local subtitle = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
-    subtitle:SetWidth(520)
-    subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Hover an item at the Auction House and press the key below to post it immediately. Prices come from Auctionator/Auctioneer if installed, or from QuickPost's own live Auction House scan otherwise.")
+    return help
+end
 
-    -- Keybind capture
-    local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    keyLabel:SetPoint("TOPLEFT", subtitle, "BOTTOMLEFT", 0, -24)
-    keyLabel:SetText("Post key:")
+-- One primary-or-secondary key capture row: a button showing the currently
+-- bound key, a Clear button, and a help line. slotIndex is 1 (primary) or 2
+-- (secondary); both map to the same AHQUICKPOST_POST action, since Blizzard
+-- bindings support one action having two physical keys.
+local function BuildKeyRow(panel, anchorTo, labelText, helpText, slotIndex)
+    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -28)
+    label:SetText(labelText)
+
+    local function CurrentKey()
+        local key1, key2 = GetBindingKey("AHQUICKPOST_POST")
+        return slotIndex == 1 and key1 or key2
+    end
 
     local keyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     keyButton:SetSize(160, 24)
-    keyButton:SetPoint("LEFT", keyLabel, "RIGHT", 12, 0)
-    keyButton:SetText(CaptureKeyLabel(GetBindingKey("QUICKPOST_POST")))
+    keyButton:SetPoint("LEFT", label, "RIGHT", 12, 0)
+    keyButton:SetText(CaptureKeyLabel(CurrentKey()))
 
-    local capturing = false
     local captureFrame = CreateFrame("Frame", nil, panel)
     captureFrame:Hide()
     captureFrame:EnableKeyboard(true)
@@ -537,23 +558,28 @@ local function BuildOptionsPanel()
     captureFrame:SetPropagateKeyboardInput(false)
 
     local function StopCapture()
-        capturing = false
         captureFrame:Hide()
-        keyButton:SetText(CaptureKeyLabel(GetBindingKey("QUICKPOST_POST")))
+        keyButton:SetText(CaptureKeyLabel(CurrentKey()))
     end
 
     local function ApplyKey(key)
-        local existing = GetBindingKey("QUICKPOST_POST")
+        local key1, key2 = GetBindingKey("AHQUICKPOST_POST")
+        local otherKey = slotIndex == 1 and key2 or key1
+        if key == otherKey then
+            print(ERR .. "That key is already bound as your other AH QuickPost key.")
+            StopCapture()
+            return
+        end
+        local existing = CurrentKey()
         if existing then
             SetBinding(existing, nil)
         end
-        SetBinding(key, "QUICKPOST_POST")
+        SetBinding(key, "AHQUICKPOST_POST")
         SaveBindings(GetCurrentBindingSet())
         StopCapture()
     end
 
     keyButton:SetScript("OnClick", function()
-        capturing = true
         keyButton:SetText("Press a key...")
         captureFrame:Show()
     end)
@@ -587,7 +613,7 @@ local function BuildOptionsPanel()
     clearButton:SetPoint("LEFT", keyButton, "RIGHT", 8, 0)
     clearButton:SetText("Clear")
     clearButton:SetScript("OnClick", function()
-        local existing = GetBindingKey("QUICKPOST_POST")
+        local existing = CurrentKey()
         if existing then
             SetBinding(existing, nil)
             SaveBindings(GetCurrentBindingSet())
@@ -595,9 +621,48 @@ local function BuildOptionsPanel()
         StopCapture()
     end)
 
+    local help = AddHelpText(panel, keyButton, helpText, keyButton)
+    clearButton:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Unbind this key.", nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    clearButton:HookScript("OnLeave", function() GameTooltip:Hide() end)
+
+    local function Refresh()
+        keyButton:SetText(CaptureKeyLabel(CurrentKey()))
+    end
+
+    return help, Refresh
+end
+
+local function BuildOptionsPanel()
+    local panel = CreateFrame("Frame")
+    panel.name = "AH QuickPost"
+
+    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetText("AH QuickPost")
+
+    local subtitle = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
+    subtitle:SetWidth(520)
+    subtitle:SetJustifyH("LEFT")
+    subtitle:SetText("Hover an item at the Auction House and press a key below to post it immediately. Prices come from Auctionator/Auctioneer if installed, or from AH QuickPost's own live Auction House scan otherwise.")
+
+    -- Primary + secondary keybind rows
+    local keyHelp1, RefreshKey1 = BuildKeyRow(panel, subtitle,
+        "Primary key:",
+        "Hover an item at the Auction House and press this key to post it instantly.",
+        1)
+    local keyHelp2, RefreshKey2 = BuildKeyRow(panel, keyHelp1,
+        "Secondary key (optional):",
+        "An extra key bound to the same action as the primary key - handy as a backup, or for a second key you find easier to reach.",
+        2)
+
     -- Duration
     local durationLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    durationLabel:SetPoint("TOPLEFT", keyLabel, "BOTTOMLEFT", 0, -28)
+    durationLabel:SetPoint("TOPLEFT", keyHelp2, "BOTTOMLEFT", 0, -28)
     durationLabel:SetText("Duration:")
 
     local durationButtons = {}
@@ -629,10 +694,13 @@ local function BuildOptionsPanel()
         table.insert(durationButtons, { value = d.value, button = btn })
     end
     RefreshDurationButtons()
+    local durationHelp = AddHelpText(panel, durationButtons[1].button,
+        "How long each auction runs once posted: 12, 24, or 48 hours.",
+        durationLabel)
 
     -- Undercut
     local undercutLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    undercutLabel:SetPoint("TOPLEFT", durationLabel, "BOTTOMLEFT", 0, -28)
+    undercutLabel:SetPoint("TOPLEFT", durationHelp, "BOTTOMLEFT", 0, -28)
     undercutLabel:SetText("Undercut by (copper):")
 
     local undercutBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
@@ -656,9 +724,13 @@ local function BuildOptionsPanel()
             self:SetNumber(db.undercut)
         end
     end)
+    AddHelpText(panel, undercutBox,
+        "Your posted price is set to the lowest current price minus this many copper, so your auction lists just below it.",
+        undercutLabel)
 
     panel:SetScript("OnShow", function()
-        keyButton:SetText(CaptureKeyLabel(GetBindingKey("QUICKPOST_POST")))
+        RefreshKey1()
+        RefreshKey2()
         undercutBox:SetNumber(db.undercut)
         RefreshDurationButtons()
     end)
@@ -667,10 +739,10 @@ local function BuildOptionsPanel()
         local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
         category.ID = panel.name
         Settings.RegisterAddOnCategory(category)
-        QuickPost_OptionsCategory = category
+        AHQuickPost_OptionsCategory = category
     elseif InterfaceOptions_AddCategory then
         InterfaceOptions_AddCategory(panel)
-        QuickPost_OptionsPanel = panel
+        AHQuickPost_OptionsPanel = panel
     end
 
     return panel
@@ -678,12 +750,12 @@ end
 
 local optionsPanel = BuildOptionsPanel()
 
-function QuickPost_OpenOptions()
-    if Settings and Settings.OpenToCategory and QuickPost_OptionsCategory then
-        Settings.OpenToCategory(QuickPost_OptionsCategory.ID)
-    elseif InterfaceOptionsFrame_OpenToCategory and QuickPost_OptionsPanel then
-        InterfaceOptionsFrame_OpenToCategory(QuickPost_OptionsPanel)
-        InterfaceOptionsFrame_OpenToCategory(QuickPost_OptionsPanel)
+function AHQuickPost_OpenOptions()
+    if Settings and Settings.OpenToCategory and AHQuickPost_OptionsCategory then
+        Settings.OpenToCategory(AHQuickPost_OptionsCategory.ID)
+    elseif InterfaceOptionsFrame_OpenToCategory and AHQuickPost_OptionsPanel then
+        InterfaceOptionsFrame_OpenToCategory(AHQuickPost_OptionsPanel)
+        InterfaceOptionsFrame_OpenToCategory(AHQuickPost_OptionsPanel)
     else
         print(ERR .. "Couldn't open the options panel on this client.")
     end
@@ -692,14 +764,15 @@ end
 -- ---------------------------------------------------------------------------
 -- Slash commands
 -- ---------------------------------------------------------------------------
-SLASH_QUICKPOST1 = "/qp"
-SLASH_QUICKPOST2 = "/quickpost"
-SlashCmdList["QUICKPOST"] = function(msg)
+SLASH_AHQUICKPOST1 = "/ahqp"
+SLASH_AHQUICKPOST2 = "/qp"
+SLASH_AHQUICKPOST3 = "/quickpost"
+SlashCmdList["AHQUICKPOST"] = function(msg)
     local cmd, rest = msg:match("^(%S*)%s*(.-)$")
     cmd = (cmd or ""):lower()
 
     if cmd == "post" then
-        QuickPost_PostHoveredKey()
+        AHQuickPost_PostHoveredKey()
 
     elseif cmd == "duration" then
         local n = tonumber(rest)
@@ -720,7 +793,7 @@ SlashCmdList["QUICKPOST"] = function(msg)
         end
 
     elseif cmd == "options" or cmd == "config" then
-        QuickPost_OpenOptions()
+        AHQuickPost_OpenOptions()
 
     else
         print(PREFIX .. "Commands: /qp post | duration <1-3> | undercut <copper> | options")
