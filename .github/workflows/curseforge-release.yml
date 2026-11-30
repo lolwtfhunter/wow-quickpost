@@ -1,0 +1,65 @@
+name: Release to CurseForge
+
+# Pushing a tag like v1.2 packages the addon folder and uploads it as a new
+# file on the AH QuickPost CurseForge project, via CurseForge's documented
+# Upload API (https://wow.curseforge.com/api/projects/{id}/upload-file).
+# Requires a repository secret named CURSEFORGE_API_TOKEN (Settings ->
+# Secrets and variables -> Actions -> New repository secret), set to a
+# personal API token from https://authors.curseforge.com/account/api-tokens.
+on:
+  push:
+    tags:
+      - "v*"
+
+env:
+  PROJECT_ID: "1841502"
+  # CurseForge game-version id for this "Forever" client flavor (1.60.1 /
+  # interface 16001), found via GET https://wow.curseforge.com/api/game/versions.
+  GAME_VERSION_ID: "17053"
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Package addon
+        run: |
+          mkdir -p dist/AHQuickPost
+          cp AHQuickPost.lua AHQuickPost.toc Bindings.xml dist/AHQuickPost/
+          cd dist
+          zip -r "AHQuickPost-${{ github.ref_name }}.zip" AHQuickPost
+
+      - name: Build changelog
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 "${{ github.ref_name }}^" 2>/dev/null || echo "")
+          if [ -n "$PREV_TAG" ]; then
+            git log --pretty="- %s" "${PREV_TAG}..${{ github.ref_name }}" > changelog.txt
+          else
+            git log --pretty="- %s" "${{ github.ref_name }}" > changelog.txt
+          fi
+          jq -n \
+            --rawfile changelog changelog.txt \
+            --arg displayName "AH QuickPost ${{ github.ref_name }}" \
+            --argjson gameVersions "[${GAME_VERSION_ID}]" \
+            '{changelog: $changelog, changelogType: "text", displayName: $displayName, gameVersions: $gameVersions, releaseType: "release"}' \
+            > metadata.json
+
+      - name: Upload to CurseForge
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          RESPONSE=$(curl -s -w "\n%{http_code}" \
+            -H "X-Api-Token: ${CURSEFORGE_API_TOKEN}" \
+            -F "metadata=<metadata.json;type=application/json" \
+            -F "file=@dist/AHQuickPost-${{ github.ref_name }}.zip" \
+            "https://wow.curseforge.com/api/projects/${PROJECT_ID}/upload-file")
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+          BODY=$(echo "$RESPONSE" | sed '$d')
+          echo "$BODY"
+          if [ "$HTTP_CODE" -ge 400 ]; then
+            echo "Upload failed with HTTP $HTTP_CODE"
+            exit 1
+          fi
