@@ -5,6 +5,10 @@
 -- posting feature (and vice versa) - separate SavedVariables, separate
 -- keybind, separate everything, bundled in the same addon folder only.
 
+-- Settings convention (keep this true in every future edit): only ever
+-- initialize a field with `db.x = db.x or default`, never `db.x = default`
+-- or `AHQuickMailDB = {}`/`AHQuickMailCharDB = {}` outright, so a saved
+-- value is never silently replaced by a reload or an addon update.
 AHQuickMailDB = AHQuickMailDB or {}             -- account-wide: remembered recipient, keybind-set flag
 local db = AHQuickMailDB
 
@@ -538,6 +542,7 @@ local function BuildOptionsPanel()
 
     local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     flaggedLabel:SetPoint("TOPLEFT", recipientHelp, "BOTTOMLEFT", 0, -28)
+    flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged())) -- set now, not just on OnShow, so its height is correct from the first layout pass
 
     local clearAllButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     clearAllButton:SetSize(120, 24)
@@ -550,8 +555,10 @@ local function BuildOptionsPanel()
         if AHQuickMail_RefreshPanel then AHQuickMail_RefreshPanel() end
     end)
 
+    -- Anchored to the label (for correct X), with extra gap to clear the
+    -- button beside it, which is taller than the label's own text line.
     local flaggedHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    flaggedHelp:SetPoint("TOPLEFT", flaggedLabel, "BOTTOMLEFT", 0, -4)
+    flaggedHelp:SetPoint("TOPLEFT", flaggedLabel, "BOTTOMLEFT", 0, -10)
     flaggedHelp:SetWidth(520)
     flaggedHelp:SetJustifyH("LEFT")
     flaggedHelp:SetText("Flags are per-character (based on what's in this character's bags) and persist across sessions until you unflag them.")

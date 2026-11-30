@@ -3,6 +3,10 @@
 -- and from this addon's own live Auction House scan otherwise - no other
 -- addon is required for AH QuickPost to work.
 
+-- Settings convention (keep this true in every future edit): only ever
+-- initialize a field with `db.x = db.x or default`, never `db.x = default`
+-- or `AHQuickPostDB = {}` outright, so a saved value is never silently
+-- replaced by a reload or an addon update that adds something new.
 AHQuickPostDB = AHQuickPostDB or {}
 local db = AHQuickPostDB
 db.duration = db.duration or 2    -- 1/2/3 => short/medium/long tier; the "medium" tier is 8 hours on this client's Forever flavor (see GetDurationLabels/IsForeverFlavor below) - that's the intended default
