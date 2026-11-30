@@ -7,6 +7,9 @@ AHQuickPostDB = AHQuickPostDB or {}
 local db = AHQuickPostDB
 db.duration = db.duration or 2    -- 1/2/3 => short/medium/long tier; the "medium" tier is 8 hours on this client's Forever flavor (see GetDurationLabels/IsForeverFlavor below) - that's the intended default
 db.undercut = db.undercut or 1    -- copper to undercut the last scanned price by
+-- db.durationBoE / db.durationReagent: optional per-category overrides for
+-- Bind on Equip gear/weapons and crafting reagents, respectively. Left nil
+-- (unset) by default, meaning "use db.duration" - see ResolveDuration below.
 
 local PREFIX = "|cff33ff99AH QuickPost:|r "
 local WARN = "|cffffcc00AH QuickPost:|r "
@@ -55,6 +58,28 @@ local function GetItemClassID(link)
         return select(12, C_Item.GetItemInfo(link))
     end
     return select(12, GetItemInfo(link))
+end
+
+local ITEM_BIND_ON_EQUIP = 2 -- Enum.ItemBind.OnEquip / LE_ITEM_BIND_ON_EQUIP
+
+local function IsBindOnEquip(link)
+    local bindType
+    if C_Item and C_Item.GetItemInfo then
+        bindType = select(14, C_Item.GetItemInfo(link))
+    else
+        bindType = select(14, GetItemInfo(link))
+    end
+    return bindType == ITEM_BIND_ON_EQUIP
+end
+
+local function IsCraftingReagent(link)
+    local isReagent
+    if C_Item and C_Item.GetItemInfo then
+        isReagent = select(17, C_Item.GetItemInfo(link))
+    else
+        isReagent = select(17, GetItemInfo(link))
+    end
+    return isReagent and true or false
 end
 
 -- ---------------------------------------------------------------------------
@@ -405,6 +430,21 @@ local function CallPostFunc(postFunc, confirmFunc, ...)
     return true, nil
 end
 
+-- Bind on Equip gear/weapons and crafting reagents can each have their own
+-- duration (e.g. always 24h for BoE gear, always 2h for reagents) instead of
+-- the general duration - whichever override applies wins; otherwise falls
+-- back to db.duration. BoE is checked first since the two categories are
+-- practically mutually exclusive in normal play.
+local function ResolveDuration(link)
+    if db.durationBoE and IsBindOnEquip(link) then
+        return db.durationBoE
+    end
+    if db.durationReagent and IsCraftingReagent(link) then
+        return db.durationReagent
+    end
+    return db.duration
+end
+
 local function PostSingleEntry(entry)
     local unitPrice, source, reason = ComputePrice(entry.link, entry.itemID)
     if not unitPrice then
@@ -412,6 +452,7 @@ local function PostSingleEntry(entry)
     end
 
     local quantity = ComputeQuantity(entry)
+    local duration = ResolveDuration(entry.link)
     local ok, err, detail
 
     if NewAH then
@@ -421,12 +462,12 @@ local function PostSingleEntry(entry)
         else
             local status = C_AuctionHouse.GetItemCommodityStatus(loc)
             if status == Enum.ItemCommodityStatus.Commodity then
-                ok, err = CallPostFunc(C_AuctionHouse.PostCommodity, C_AuctionHouse.ConfirmPostCommodity, loc, db.duration, quantity, unitPrice)
+                ok, err = CallPostFunc(C_AuctionHouse.PostCommodity, C_AuctionHouse.ConfirmPostCommodity, loc, duration, quantity, unitPrice)
                 detail = ("x%d @ %s each (commodity, via %s)"):format(quantity, FormatMoney(unitPrice), source)
             else
                 -- Buyout-only (no bid), matching Auctionator's own default -
                 -- a bid equal to the buyout may not be accepted.
-                ok, err = CallPostFunc(C_AuctionHouse.PostItem, C_AuctionHouse.ConfirmPostItem, loc, db.duration, quantity, nil, unitPrice)
+                ok, err = CallPostFunc(C_AuctionHouse.PostItem, C_AuctionHouse.ConfirmPostItem, loc, duration, quantity, nil, unitPrice)
                 detail = ("x%d @ %s buyout (via %s)"):format(quantity, FormatMoney(unitPrice), source)
             end
         end
@@ -436,7 +477,7 @@ local function PostSingleEntry(entry)
         ClickAuctionSellItemButton()
         ClearCursor()
         local totalPrice = NormalizePrice(unitPrice * quantity)
-        ok, err = pcall(OldPostFunc, totalPrice, totalPrice, db.duration, quantity, 1)
+        ok, err = pcall(OldPostFunc, totalPrice, totalPrice, duration, quantity, 1)
         detail = ("x%d via %s @ %s total (via %s)"):format(quantity, OldPostFuncName, FormatMoney(totalPrice), source)
     end
 
@@ -659,6 +700,57 @@ local function BuildKeyRow(panel, anchorTo, labelText, helpText, slotIndex)
     return help, Refresh
 end
 
+-- A per-category duration override row: "Default" (clears the override, nil)
+-- plus the three duration tiers. fieldName is the db key (e.g.
+-- "durationBoE") this row reads/writes.
+local function BuildDurationOverrideRow(panel, anchorTo, labelText, helpText, fieldName)
+    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -28)
+    label:SetText(labelText)
+
+    local OPTIONS = { "default", 1, 2, 3 }
+    local buttons = {}
+
+    local function Refresh()
+        local labels = GetDurationLabels()
+        local current = db[fieldName]
+        for _, entry in ipairs(buttons) do
+            if entry.value == "default" then
+                entry.button:SetText("Default")
+            else
+                entry.button:SetText(labels[entry.value])
+            end
+            local isSelected = (entry.value == "default" and current == nil) or (entry.value == current)
+            if isSelected then
+                entry.button:LockHighlight()
+            else
+                entry.button:UnlockHighlight()
+            end
+        end
+    end
+
+    local prevAnchor = label
+    for i, optValue in ipairs(OPTIONS) do
+        local btn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+        btn:SetSize(optValue == "default" and 70 or 60, 24)
+        if i == 1 then
+            btn:SetPoint("LEFT", label, "RIGHT", 12, 0)
+        else
+            btn:SetPoint("LEFT", prevAnchor, "RIGHT", 6, 0)
+        end
+        btn:SetScript("OnClick", function()
+            db[fieldName] = (optValue == "default") and nil or optValue
+            Refresh()
+        end)
+        prevAnchor = btn
+        table.insert(buttons, { value = optValue, button = btn })
+    end
+    Refresh()
+
+    local help = AddHelpText(panel, label, helpText, label)
+    return help, Refresh
+end
+
 local function BuildOptionsPanel()
     local panel = CreateFrame("Frame")
     panel.name = "AH QuickPost"
@@ -721,9 +813,19 @@ local function BuildOptionsPanel()
         "How long each auction runs once posted: " .. table.concat(GetDurationLabels(), ", ") .. ".",
         durationLabel)
 
+    -- Per-category duration overrides
+    local boeHelp, RefreshBoE = BuildDurationOverrideRow(panel, durationHelp,
+        "BoE gear/weapon duration:",
+        "Overrides the duration above for Bind on Equip gear and weapons. Default uses the duration above.",
+        "durationBoE")
+    local reagentHelp, RefreshReagent = BuildDurationOverrideRow(panel, boeHelp,
+        "Reagent duration:",
+        "Overrides the duration above for crafting reagents. Default uses the duration above.",
+        "durationReagent")
+
     -- Undercut
     local undercutLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    undercutLabel:SetPoint("TOPLEFT", durationHelp, "BOTTOMLEFT", 0, -28)
+    undercutLabel:SetPoint("TOPLEFT", reagentHelp, "BOTTOMLEFT", 0, -28)
     undercutLabel:SetText("Undercut by (copper):")
 
     local undercutBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
@@ -757,6 +859,8 @@ local function BuildOptionsPanel()
         durationHelp:SetText("How long each auction runs once posted: " .. table.concat(GetDurationLabels(), ", ") .. ".")
         undercutBox:SetNumber(db.undercut)
         RefreshDurationButtons()
+        RefreshBoE()
+        RefreshReagent()
     end)
 
     if Settings and Settings.RegisterCanvasLayoutCategory then
@@ -807,6 +911,22 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
             print(ERR .. "Usage: /qp duration 1|2|3  (" .. table.concat(GetDurationLabels(), "/") .. ")")
         end
 
+    elseif cmd == "durationboe" or cmd == "durationreagent" then
+        local field = (cmd == "durationboe") and "durationBoE" or "durationReagent"
+        local label = (cmd == "durationboe") and "BoE gear/weapon duration" or "Reagent duration"
+        if rest == "default" or rest == "0" then
+            db[field] = nil
+            print(PREFIX .. label .. " cleared - using the general duration again.")
+        else
+            local n = tonumber(rest)
+            if n == 1 or n == 2 or n == 3 then
+                db[field] = n
+                print(PREFIX .. label .. " set to " .. GetDurationLabels()[n] .. ".")
+            else
+                print(ERR .. "Usage: /qp " .. cmd .. " 1|2|3|default  (" .. table.concat(GetDurationLabels(), "/") .. ")")
+            end
+        end
+
     elseif cmd == "undercut" then
         local n = tonumber(rest)
         if n then
@@ -820,7 +940,7 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
         AHQuickPost_OpenOptions()
 
     else
-        print(PREFIX .. "Commands: /qp post | duration <1-3> | undercut <copper> | options")
+        print(PREFIX .. "Commands: /qp post | duration <1-3> | durationboe <1-3|default> | durationreagent <1-3|default> | undercut <copper> | options")
         print(PREFIX .. "Hover an item at the Auction House and press your keybind (default END) to post it.")
     end
 end

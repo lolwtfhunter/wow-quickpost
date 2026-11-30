@@ -20,9 +20,14 @@ standalone - no other addon required.
   Auctionator is installed.
 - You can bind a second key to posting in addition to the first (e.g. one key
   on your keyboard and one on a mouse button) - both post the same way.
+- Bind on Equip gear/weapons and crafting reagents can each have their own
+  duration override (e.g. always the longest duration for BoE gear, always
+  the shortest for reagents) instead of the general duration - set to
+  "Default" to fall back to the general duration again.
 - Built-in Options panel (`/qp options`) with on-screen descriptions and
-  tooltips for every setting - set the post key(s), auction duration, and
-  undercut amount without editing saved variables by hand.
+  tooltips for every setting - set the post key(s), auction duration (and
+  its BoE/reagent overrides), and undercut amount without editing saved
+  variables by hand.
 
 Requirements: none. [Auctionator](https://www.curseforge.com/wow/addons/auctionator)
 and/or [Auctioneer (Auc-Advanced)](https://www.curseforge.com/wow/addons/auctioneer)
@@ -32,7 +37,9 @@ itself otherwise.
 ### Commands
 
 - `/qp post` - post whatever item is currently under your cursor.
-- `/qp duration <1|2|3>` - set auction duration.
+- `/qp duration <1|2|3>` - set the general auction duration.
+- `/qp durationboe <1|2|3|default>` - set (or clear) the BoE gear/weapon duration override.
+- `/qp durationreagent <1|2|3|default>` - set (or clear) the reagent duration override.
 - `/qp undercut <copper>` - set how much to undercut the scanned price by.
 - `/qp options` - open the Options panel.
 
