@@ -57,9 +57,10 @@ them off to whichever alt you use as a bank or auction character.
   attaches flagged items to the message - one stack per attachment slot,
   starting from the first empty slot so it won't overwrite anything you
   attached by hand.
-- The recipient name is remembered automatically - whatever you last typed
-  into the Send Mail recipient box is pre-filled next time, so you're not
-  retyping your alt's name every trip.
+- Set a default recipient in the Options panel (under AH QuickPost > Mail) -
+  it auto-fills the Send Mail recipient box whenever it's empty, so you're
+  not retyping your alt's name every trip. Typing over it at the mailbox for
+  a one-off recipient doesn't change your saved default.
 - If you have more flagged items than fit in one message, Fill Mail attaches
   as many as it can and tells you how many are left over. Send that message,
   open a new one to the same recipient, and press Fill Mail again to pick up

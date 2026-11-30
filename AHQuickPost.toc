@@ -4,7 +4,8 @@
 ## Notes: Hover an item at the Auction House and press a key to post it instantly. Works standalone, with a built-in live price scan; uses Auctionator/Auctioneer's price data instead if either is installed. Also includes AH QuickMail - flag items anywhere, then quickly mail them to an alt.
 ## Author: You
 ## Version: 1.2
-## SavedVariables: AHQuickPostDB, AHQuickMailDB
+## SavedVariables: AHQuickPostDB
+## SavedVariables: AHQuickMailDB
 ## SavedVariablesPerCharacter: AHQuickMailCharDB
 ## OptionalDeps: Auc-Advanced, Auctionator
 

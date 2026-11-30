@@ -52,6 +52,22 @@ local function GetItemIDFromLink(link)
     return GetItemInfoInstant(link)
 end
 
+-- NUM_BAG_SLOTS alone (backpack + the 4 equipped bag slots) misses the
+-- Reagent Bag, a separate container index - without this, items that get
+-- auto-sorted into the Reagent Bag by a bag addon silently stop being found,
+-- even though they're still flagged and still in your bags.
+local function GetBagIndices()
+    local bags = {}
+    for i = 0, NUM_BAG_SLOTS do
+        table.insert(bags, i)
+    end
+    local reagentBag = REAGENTBAG_CONTAINER or (Enum and Enum.BagIndex and Enum.BagIndex.Reagentbag)
+    if reagentBag then
+        table.insert(bags, reagentBag)
+    end
+    return bags
+end
+
 -- ---------------------------------------------------------------------------
 -- Flagging: itemID-based (not bag/slot-based), so a flag survives inventory
 -- shuffling, bank deposits, and picking up more of the same item later -
@@ -183,7 +199,7 @@ bindLoader:SetScript("OnEvent", function()
 end)
 
 -- ---------------------------------------------------------------------------
--- Mailbox integration: remember/auto-fill the recipient, and a "Fill Mail"
+-- Mailbox integration: auto-fill the default recipient (set in Options), and a "Fill Mail"
 -- button that attaches flagged items (one stack per slot) starting at the
 -- first empty attachment slot, stopping at the client's attachment limit.
 -- Matches the lesson learned the hard way with AH posting - this all runs
@@ -197,7 +213,7 @@ end
 
 local function FindFlaggedStacks()
     local stacks = {}
-    for bag = 0, NUM_BAG_SLOTS do
+    for _, bag in ipairs(GetBagIndices()) do
         local numSlots = GetNumSlots(bag)
         if numSlots then
             for slot = 1, numSlots do
@@ -341,17 +357,6 @@ if SendMailFrame then
     SendMailFrame:HookScript("OnShow", OnSendMailShown)
 end
 
-local function HookRecipientBox()
-    if not SendMailNameEditBox then return end
-    SendMailNameEditBox:HookScript("OnEditFocusLost", function(self)
-        local text = self:GetText()
-        if text and text ~= "" then
-            db.recipient = text
-        end
-    end)
-end
-HookRecipientBox()
-
 -- ---------------------------------------------------------------------------
 -- Options panel (registered as its own Settings category, same pattern as
 -- AH QuickPost's, but entirely separate code/state).
@@ -376,7 +381,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Hover any item, anywhere, and press the key below to flag or unflag it for mailing. At a mailbox, open the Send Mail tab and use the Fill Mail panel to attach all flagged items to the recipient you last mailed.")
+    subtitle:SetText("Hover any item, anywhere, and press the key below to flag or unflag it for mailing. At a mailbox, open the Send Mail tab and use the Fill Mail panel to attach all flagged items to your default recipient.")
 
     local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     keyLabel:SetPoint("TOPLEFT", subtitle, "BOTTOMLEFT", 0, -24)
@@ -456,8 +461,32 @@ local function BuildOptionsPanel()
     keyHelp:SetJustifyH("LEFT")
     keyHelp:SetText("Works anywhere, not just at a mailbox - flag items as you loot or gather them.")
 
+    -- Default recipient
+    local recipientLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    recipientLabel:SetPoint("TOPLEFT", keyHelp, "BOTTOMLEFT", 0, -28)
+    recipientLabel:SetText("Default recipient:")
+
+    local recipientBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    recipientBox:SetSize(160, 24)
+    recipientBox:SetPoint("LEFT", recipientLabel, "RIGHT", 16, 0)
+    recipientBox:SetAutoFocus(false)
+    recipientBox:SetText(db.recipient or "")
+    recipientBox:SetScript("OnEnterPressed", function(self)
+        db.recipient = self:GetText()
+        self:ClearFocus()
+    end)
+    recipientBox:SetScript("OnEditFocusLost", function(self)
+        db.recipient = self:GetText()
+    end)
+
+    local recipientHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    recipientHelp:SetPoint("TOPLEFT", recipientLabel, "BOTTOMLEFT", 0, -4)
+    recipientHelp:SetWidth(520)
+    recipientHelp:SetJustifyH("LEFT")
+    recipientHelp:SetText("Auto-filled into the Send Mail recipient box whenever it's empty - type over it at the mailbox for a one-off recipient without changing this default.")
+
     local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    flaggedLabel:SetPoint("TOPLEFT", keyHelp, "BOTTOMLEFT", 0, -28)
+    flaggedLabel:SetPoint("TOPLEFT", recipientHelp, "BOTTOMLEFT", 0, -28)
 
     local clearAllButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     clearAllButton:SetSize(120, 24)
@@ -478,6 +507,7 @@ local function BuildOptionsPanel()
 
     panel:SetScript("OnShow", function()
         keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")))
+        recipientBox:SetText(db.recipient or "")
         flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
     end)
 
