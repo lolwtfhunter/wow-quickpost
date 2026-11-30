@@ -5,7 +5,7 @@
 
 AHQuickPostDB = AHQuickPostDB or {}
 local db = AHQuickPostDB
-db.duration = db.duration or 2    -- 1/2/3 => short/medium/long tier (actual hours vary by realm flavor, see GetDurationLabels)
+db.duration = db.duration or 2    -- 1/2/3 => short/medium/long tier; the "medium" tier is 8 hours on this client's Forever flavor (see GetDurationLabels/IsForeverFlavor below) - that's the intended default
 db.undercut = db.undercut or 1    -- copper to undercut the last scanned price by
 
 local PREFIX = "|cff33ff99AH QuickPost:|r "
@@ -254,8 +254,15 @@ end
 -- rounding when Auctionator.Constants.IsForever is true) - so only round to
 -- silver as a fallback for other flavors.
 -- ---------------------------------------------------------------------------
+-- Detected the same way Auctionator itself derives Auctionator.Constants.IsForever
+-- (Source\Constants\Main.lua: `build >= 16000 and build < 20000`, where build is
+-- select(4, GetBuildInfo()), i.e. the TOC interface version) - done directly here
+-- instead of reading Auctionator's constant so flavor detection, and anything
+-- that depends on it (duration labels, price rounding), still works correctly
+-- with neither Auctionator nor Auctioneer installed.
 local function IsForeverFlavor()
-    return Auctionator and Auctionator.Constants and Auctionator.Constants.IsForever
+    local build = select(4, GetBuildInfo())
+    return build and build >= 16000 and build < 20000
 end
 
 -- The three duration tiers (enum values 1/2/3, unchanged) still map to the
