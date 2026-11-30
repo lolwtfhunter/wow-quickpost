@@ -362,7 +362,11 @@ end
 
 local function BuildOptionsPanel()
     local panel = CreateFrame("Frame")
-    panel.name = "AH QuickMail"
+    -- Shows as a sub-entry under the "AH QuickPost" addon category (see the
+    -- registration block below) rather than its own separate addon in the
+    -- Options list - this is purely a UI grouping choice, not a code
+    -- dependency: AHQuickMail still never calls into AHQuickPost.lua.
+    panel.name = "Mail"
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 16, -16)
@@ -477,12 +481,23 @@ local function BuildOptionsPanel()
         flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
     end)
 
-    if Settings and Settings.RegisterCanvasLayoutCategory then
+    if Settings and Settings.RegisterCanvasLayoutSubcategory and AHQuickPost_OptionsCategory then
+        -- Nested under AH QuickPost's own category, set up by
+        -- AHQuickPost.lua (which loads first per the .toc file order). Only
+        -- reads that global for UI placement - no functional coupling.
+        local subcategory = Settings.RegisterCanvasLayoutSubcategory(AHQuickPost_OptionsCategory, panel, panel.name)
+        subcategory.ID = panel.name
+        AHQuickMail_OptionsCategory = subcategory
+    elseif Settings and Settings.RegisterCanvasLayoutCategory then
+        -- Fallback if AH QuickPost's category wasn't found (e.g. load order
+        -- changed) - register our own top-level category rather than
+        -- losing the options panel entirely.
         local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
         category.ID = panel.name
         Settings.RegisterAddOnCategory(category)
         AHQuickMail_OptionsCategory = category
     elseif InterfaceOptions_AddCategory then
+        panel.parent = "AH QuickPost"
         InterfaceOptions_AddCategory(panel)
         AHQuickMail_OptionsPanel = panel
     end
