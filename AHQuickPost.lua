@@ -5,7 +5,7 @@
 
 AHQuickPostDB = AHQuickPostDB or {}
 local db = AHQuickPostDB
-db.duration = db.duration or 2    -- 1/2/3 => 12h/24h/48h
+db.duration = db.duration or 2    -- 1/2/3 => short/medium/long tier (actual hours vary by realm flavor, see GetDurationLabels)
 db.undercut = db.undercut or 1    -- copper to undercut the last scanned price by
 
 local PREFIX = "|cff33ff99AH QuickPost:|r "
@@ -256,6 +256,22 @@ end
 -- ---------------------------------------------------------------------------
 local function IsForeverFlavor()
     return Auctionator and Auctionator.Constants and Auctionator.Constants.IsForever
+end
+
+-- The three duration tiers (enum values 1/2/3, unchanged) still map to the
+-- same C_AuctionHouse.PostItem/PostCommodity duration parameter on every
+-- flavor - but how many real hours each tier actually runs for differs.
+-- Confirmed from Auctionator's own Config\Mixins\SellingAllItems.lua, which
+-- relabels its duration radio buttons from 12/24/48 Hours to 2/8/24 Hours
+-- specifically when Auctionator.Constants.IsForever is true, without
+-- changing the underlying values it saves/sends.
+local DURATION_LABELS_STANDARD = { "12h", "24h", "48h" }
+local DURATION_LABELS_FOREVER = { "2h", "8h", "24h" }
+local function GetDurationLabels()
+    if IsForeverFlavor() then
+        return DURATION_LABELS_FOREVER
+    end
+    return DURATION_LABELS_STANDARD
 end
 
 local function RoundToSilver(copper)
@@ -621,7 +637,7 @@ local function BuildKeyRow(panel, anchorTo, labelText, helpText, slotIndex)
         StopCapture()
     end)
 
-    local help = AddHelpText(panel, keyButton, helpText, keyButton)
+    local help = AddHelpText(panel, label, helpText, keyButton)
     clearButton:HookScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText("Unbind this key.", nil, nil, nil, nil, true)
@@ -666,9 +682,10 @@ local function BuildOptionsPanel()
     durationLabel:SetText("Duration:")
 
     local durationButtons = {}
-    local DURATIONS = { { value = 1, label = "12h" }, { value = 2, label = "24h" }, { value = 3, label = "48h" } }
     local function RefreshDurationButtons()
-        for _, entry in ipairs(durationButtons) do
+        local labels = GetDurationLabels()
+        for i, entry in ipairs(durationButtons) do
+            entry.button:SetText(labels[i])
             if entry.value == db.duration then
                 entry.button:LockHighlight()
             else
@@ -677,7 +694,7 @@ local function BuildOptionsPanel()
         end
     end
     local prevAnchor = durationLabel
-    for i, d in ipairs(DURATIONS) do
+    for i, value in ipairs({ 1, 2, 3 }) do
         local btn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
         btn:SetSize(60, 24)
         if i == 1 then
@@ -685,17 +702,16 @@ local function BuildOptionsPanel()
         else
             btn:SetPoint("LEFT", prevAnchor, "RIGHT", 6, 0)
         end
-        btn:SetText(d.label)
         btn:SetScript("OnClick", function()
-            db.duration = d.value
+            db.duration = value
             RefreshDurationButtons()
         end)
         prevAnchor = btn
-        table.insert(durationButtons, { value = d.value, button = btn })
+        table.insert(durationButtons, { value = value, button = btn })
     end
     RefreshDurationButtons()
-    local durationHelp = AddHelpText(panel, durationButtons[1].button,
-        "How long each auction runs once posted: 12, 24, or 48 hours.",
+    local durationHelp = AddHelpText(panel, durationLabel,
+        "How long each auction runs once posted: " .. table.concat(GetDurationLabels(), ", ") .. ".",
         durationLabel)
 
     -- Undercut
@@ -724,13 +740,14 @@ local function BuildOptionsPanel()
             self:SetNumber(db.undercut)
         end
     end)
-    AddHelpText(panel, undercutBox,
+    AddHelpText(panel, undercutLabel,
         "Your posted price is set to the lowest current price minus this many copper, so your auction lists just below it.",
         undercutLabel)
 
     panel:SetScript("OnShow", function()
         RefreshKey1()
         RefreshKey2()
+        durationHelp:SetText("How long each auction runs once posted: " .. table.concat(GetDurationLabels(), ", ") .. ".")
         undercutBox:SetNumber(db.undercut)
         RefreshDurationButtons()
     end)
@@ -778,9 +795,9 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
         local n = tonumber(rest)
         if n == 1 or n == 2 or n == 3 then
             db.duration = n
-            print(PREFIX .. "Duration set to " .. ({ "12h", "24h", "48h" })[n] .. ".")
+            print(PREFIX .. "Duration set to " .. GetDurationLabels()[n] .. ".")
         else
-            print(ERR .. "Usage: /qp duration 1|2|3  (12h/24h/48h)")
+            print(ERR .. "Usage: /qp duration 1|2|3  (" .. table.concat(GetDurationLabels(), "/") .. ")")
         end
 
     elseif cmd == "undercut" then
