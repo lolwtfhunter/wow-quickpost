@@ -233,6 +233,16 @@ local function GetMaxAttachSlots()
     return tonumber(ATTACHMENTS_MAX_SEND) or 8
 end
 
+-- Fills the recipient box from the saved default whenever it's empty -
+-- called both when the Send Mail tab opens and from Fill Mail itself, since
+-- Blizzard clears the recipient box after a successful send but doesn't
+-- re-fire MAIL_SHOW/OnShow for the next message to the same person.
+local function AutoFillRecipient()
+    if SendMailNameEditBox and db.recipient and db.recipient ~= "" and (SendMailNameEditBox:GetText() or "") == "" then
+        SendMailNameEditBox:SetText(db.recipient)
+    end
+end
+
 local function FindFlaggedStacks()
     local stacks = {}
     for _, bag in ipairs(GetBagIndices()) do
@@ -263,9 +273,10 @@ function AHQuickMail_FillAttachments()
         return
     end
 
+    AutoFillRecipient()
     local recipient = SendMailNameEditBox and SendMailNameEditBox:GetText()
     if not recipient or recipient == "" then
-        print(WARN .. "Enter a recipient name first.")
+        print(WARN .. "Enter a recipient name first, or set a default one under this addon's Options.")
         return
     end
 
@@ -359,9 +370,7 @@ local function OnSendMailShown()
         panel:Show()
         AHQuickMail_RefreshPanel()
     end
-    if SendMailNameEditBox and db.recipient and db.recipient ~= "" and (SendMailNameEditBox:GetText() or "") == "" then
-        SendMailNameEditBox:SetText(db.recipient)
-    end
+    AutoFillRecipient()
 end
 
 local mailWatcher = CreateFrame("Frame")
@@ -508,11 +517,16 @@ local function BuildOptionsPanel()
             include = { "friend", "guild", "account characters" },
         })
     end
-    recipientBox:SetScript("OnEnterPressed", function(self)
+    -- HookScript, not SetScript: AutoCompleteEditBoxTemplate may define its
+    -- own OnEnterPressed/OnEditFocusLost (e.g. to commit a clicked
+    -- suggestion) - SetScript would silently replace that handler instead
+    -- of running alongside it, which could leave a selection uncommitted
+    -- and explain the default recipient not sticking after a reload.
+    recipientBox:HookScript("OnEnterPressed", function(self)
         db.recipient = self:GetText()
         self:ClearFocus()
     end)
-    recipientBox:SetScript("OnEditFocusLost", function(self)
+    recipientBox:HookScript("OnEditFocusLost", function(self)
         db.recipient = self:GetText()
     end)
 

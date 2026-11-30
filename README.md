@@ -68,9 +68,11 @@ them off to whichever alt you use as a bank or auction character.
   attached by hand.
 - Set a default recipient in the Options panel (under AH QuickPost > Mail) -
   it has the same name autocomplete as Blizzard's own Send Mail recipient
-  box, and auto-fills that box whenever it's empty, so you're not retyping
-  your alt's name every trip. Typing over it at the mailbox for a one-off
-  recipient doesn't change your saved default.
+  box. It auto-fills the recipient box whenever that box is empty - when the
+  Send Mail tab opens, and again each time you press Fill Mail, so sending
+  several messages to the same person in a row (once you run out of
+  attachment slots) doesn't need retyping the name each time. Typing over it
+  at the mailbox for a one-off recipient doesn't change your saved default.
 - If you have more flagged items than fit in one message, Fill Mail attaches
   as many as it can and tells you how many are left over. Send that message,
   open a new one to the same recipient, and press Fill Mail again to pick up
