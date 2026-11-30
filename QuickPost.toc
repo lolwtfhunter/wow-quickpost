@@ -1,0 +1,11 @@
+## Interface: 16001
+## IconTexture: Interface\Icons\INV_Misc_PocketWatch_01
+## Title: Quick Post
+## Notes: Hover an item at the Auction House and press a key to post it instantly, priced from Auctionator/Auctioneer's last scanned price.
+## Author: You
+## Version: 1.0
+## SavedVariables: QuickPostDB
+## OptionalDeps: Auc-Advanced, Auctionator
+
+QuickPost.lua
+Bindings.xml

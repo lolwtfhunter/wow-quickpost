@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="QUICKPOST_POST" header="BINDING_HEADER_QUICKPOST">
+        QuickPost_PostHoveredKey()
+    </Binding>
+</Bindings>

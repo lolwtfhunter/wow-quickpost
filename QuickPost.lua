@@ -1,0 +1,572 @@
+-- QuickPost: hover an item and press a key to post it to the Auction House
+-- immediately, priced from Auctionator's (or Auctioneer's, as a fallback)
+-- last scanned price, undercut by a configurable amount.
+
+QuickPostDB = QuickPostDB or {}
+local db = QuickPostDB
+db.duration = db.duration or 2    -- 1/2/3 => 12h/24h/48h
+db.undercut = db.undercut or 1    -- copper to undercut the last scanned price by
+
+local PREFIX = "|cff33ff99QuickPost:|r "
+local WARN = "|cffffcc00QuickPost:|r "
+local ERR = "|cffff4444QuickPost:|r "
+
+-- ---------------------------------------------------------------------------
+-- Bag API shim: old clients expose GetContainerNumSlots/GetContainerItemInfo/
+-- PickupContainerItem as globals; unified-client builds moved these onto
+-- C_Container with a different GetContainerItemInfo return shape.
+-- ---------------------------------------------------------------------------
+local function GetNumSlots(bag)
+    if C_Container and C_Container.GetContainerNumSlots then
+        return C_Container.GetContainerNumSlots(bag)
+    end
+    return GetContainerNumSlots(bag)
+end
+
+local function GetSlotInfo(bag, slot)
+    if C_Container and C_Container.GetContainerItemInfo then
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        if not info then return nil end
+        return info.itemID, info.stackCount, info.hyperlink
+    end
+    local _, count, _, _, _, _, link, _, _, itemID = GetContainerItemInfo(bag, slot)
+    if not itemID then return nil end
+    return itemID, count, link
+end
+
+local function PickupSlot(bag, slot)
+    if C_Container and C_Container.PickupContainerItem then
+        C_Container.PickupContainerItem(bag, slot)
+    else
+        PickupContainerItem(bag, slot)
+    end
+end
+
+local function GetItemIDFromLink(link)
+    if C_Item and C_Item.GetItemInfoInstant then
+        return C_Item.GetItemInfoInstant(link)
+    end
+    return GetItemInfoInstant(link)
+end
+
+local function GetItemClassID(link)
+    if C_Item and C_Item.GetItemInfo then
+        return select(12, C_Item.GetItemInfo(link))
+    end
+    return select(12, GetItemInfo(link))
+end
+
+-- ---------------------------------------------------------------------------
+-- Posting API detection. This client runs the modern Auction House UI
+-- (AuctionHouseFrame, with Auctionator skinning it to look like the old
+-- tabbed window) so C_AuctionHouse.PostItem/PostCommodity is the real path;
+-- the old StartAuction/PostAuction globals are kept as a fallback only.
+-- ---------------------------------------------------------------------------
+local NewAH = C_AuctionHouse and type(C_AuctionHouse.PostItem) == "function" and type(C_AuctionHouse.PostCommodity) == "function"
+
+local OldPostFunc, OldPostFuncName
+if type(StartAuction) == "function" then
+    OldPostFuncName = "StartAuction"
+    OldPostFunc = function(bid, buyout, duration, stackSize, numStacks)
+        return StartAuction(bid, buyout, duration, stackSize, numStacks)
+    end
+elseif type(PostAuction) == "function" then
+    OldPostFuncName = "PostAuction"
+    OldPostFunc = function(bid, buyout, duration, stackSize, numStacks)
+        return PostAuction(bid, buyout, duration, stackSize, numStacks, true)
+    end
+end
+
+local function IsAHOpen()
+    return (AuctionHouseFrame and AuctionHouseFrame:IsShown())
+        or (AuctionFrame and AuctionFrame:IsShown())
+end
+
+-- ---------------------------------------------------------------------------
+-- Money formatting: gold/silver/copper text, not raw copper numbers.
+-- ---------------------------------------------------------------------------
+local function FormatMoney(copper)
+    copper = math.max(0, math.floor(copper or 0))
+    local gold = math.floor(copper / 10000)
+    local silver = math.floor((copper % 10000) / 100)
+    local cop = copper % 100
+    local parts = {}
+    if gold > 0 then table.insert(parts, gold .. "g") end
+    if gold > 0 or silver > 0 then table.insert(parts, silver .. "s") end
+    table.insert(parts, cop .. "c")
+    return table.concat(parts, " ")
+end
+
+-- ---------------------------------------------------------------------------
+-- Pricing: Auctionator's last-scanned price first (it actively scans this
+-- client's modern AH), Auctioneer's market value as a fallback. Both return
+-- a single per-unit copper price, which we then undercut.
+--
+-- Retail/Cata require whole-silver bid/buyout/unit-price values and silently
+-- reject odd copper amounts; this client's "Forever" flavor does not
+-- (confirmed by Auctionator's own NormalizePrice, which explicitly skips
+-- rounding when Auctionator.Constants.IsForever is true) - so only round to
+-- silver as a fallback for other flavors.
+-- ---------------------------------------------------------------------------
+local function IsForeverFlavor()
+    return Auctionator and Auctionator.Constants and Auctionator.Constants.IsForever
+end
+
+local function RoundToSilver(copper)
+    local c = math.floor(copper / 100) * 100
+    if c < 100 then c = 100 end
+    return c
+end
+
+local function NormalizePrice(copper)
+    if IsForeverFlavor() then
+        return math.max(1, math.floor(copper))
+    end
+    return RoundToSilver(copper)
+end
+
+local function GetScannedPrice(link)
+    if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemLink then
+        local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemLink, "QuickPost", link)
+        if ok and price and price > 0 then
+            return price, "Auctionator"
+        end
+    end
+    if AucAdvanced and AucAdvanced.API and AucAdvanced.API.GetMarketValue then
+        local ok, midpoint = pcall(AucAdvanced.API.GetMarketValue, link)
+        if ok and midpoint and midpoint > 0 then
+            return midpoint, "Auctioneer"
+        end
+    end
+    return nil, nil
+end
+
+local function UndercutPrice(price)
+    local target = price - (db.undercut or 1)
+    local normalized = NormalizePrice(target)
+    if normalized >= price then
+        -- Rounding (on non-Forever flavors) pushed it back up to/above the
+        -- original price - step down one more unit so it's still an undercut.
+        normalized = IsForeverFlavor() and (normalized - 1) or (normalized - 100)
+    end
+    local floor = IsForeverFlavor() and 1 or 100
+    if normalized < floor then normalized = floor end
+    return normalized
+end
+
+local function ComputePrice(link)
+    local price, source = GetScannedPrice(link)
+    if not price then
+        return nil, nil, "no Auctionator/Auctioneer price data for this item"
+    end
+    return UndercutPrice(price), source
+end
+
+-- ---------------------------------------------------------------------------
+-- Stack size: mirrors Auctionator's own logic (same config it already uses
+-- for its Selling tab) instead of a separate setting to maintain - cap to
+-- however many you're actually allowed to post of this item right now, then
+-- to Auctionator's configured default quantity for that item class, if any.
+-- ---------------------------------------------------------------------------
+local function ComputeQuantity(entry)
+    local postLimit = entry.count
+
+    if NewAH and C_AuctionHouse.GetAvailablePostCount then
+        local loc = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
+        if loc and loc:IsValid() then
+            local ok, cap = pcall(C_AuctionHouse.GetAvailablePostCount, loc)
+            if ok and type(cap) == "number" and cap > 0 then
+                postLimit = math.min(postLimit, cap)
+            end
+        end
+    end
+
+    if Auctionator and Auctionator.Config and Auctionator.Config.Get
+        and Auctionator.Config.Options and Auctionator.Config.Options.DEFAULT_QUANTITIES then
+        local ok, settings = pcall(Auctionator.Config.Get, Auctionator.Config.Options.DEFAULT_QUANTITIES)
+        if ok and settings then
+            local classID = GetItemClassID(entry.link)
+            local defaultQty = classID and settings[classID]
+            if defaultQty and defaultQty > 0 then
+                postLimit = math.min(postLimit, defaultQty)
+            end
+        end
+    end
+
+    return math.max(1, postLimit)
+end
+
+local function FindBagSlotForItem(itemID)
+    for bag = 0, NUM_BAG_SLOTS do
+        local slots = GetNumSlots(bag)
+        if slots then
+            for slot = 1, slots do
+                local slotItemID, count, link = GetSlotInfo(bag, slot)
+                if slotItemID == itemID and count and count > 0 then
+                    return bag, slot, count, link
+                end
+            end
+        end
+    end
+end
+
+-- PostItem/PostCommodity return a `needsConfirmation` boolean: when true, the
+-- auction isn't actually created yet, and ConfirmPostItem/ConfirmPostCommodity
+-- must be called with the same arguments to finish it.
+local function CallPostFunc(postFunc, confirmFunc, ...)
+    local callOk, needsConfirmation = pcall(postFunc, ...)
+    if not callOk then
+        return false, needsConfirmation
+    end
+    if needsConfirmation then
+        if not confirmFunc then
+            return false, "requires confirmation but no confirm function is available"
+        end
+        local confirmOk, confirmErr = pcall(confirmFunc, ...)
+        if not confirmOk then
+            return false, confirmErr
+        end
+    end
+    return true, nil
+end
+
+local function PostSingleEntry(entry)
+    local unitPrice, source, reason = ComputePrice(entry.link)
+    if not unitPrice then
+        return nil, nil, nil, reason
+    end
+
+    local quantity = ComputeQuantity(entry)
+    local ok, err, detail
+
+    if NewAH then
+        local loc = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
+        if not loc or not loc:IsValid() then
+            ok, err = false, "item is no longer in that bag slot"
+        else
+            local status = C_AuctionHouse.GetItemCommodityStatus(loc)
+            if status == Enum.ItemCommodityStatus.Commodity then
+                ok, err = CallPostFunc(C_AuctionHouse.PostCommodity, C_AuctionHouse.ConfirmPostCommodity, loc, db.duration, quantity, unitPrice)
+                detail = ("x%d @ %s each (commodity, via %s)"):format(quantity, FormatMoney(unitPrice), source)
+            else
+                -- Buyout-only (no bid), matching Auctionator's own default -
+                -- a bid equal to the buyout may not be accepted.
+                ok, err = CallPostFunc(C_AuctionHouse.PostItem, C_AuctionHouse.ConfirmPostItem, loc, db.duration, quantity, nil, unitPrice)
+                detail = ("x%d @ %s buyout (via %s)"):format(quantity, FormatMoney(unitPrice), source)
+            end
+        end
+    else
+        ClearCursor()
+        PickupSlot(entry.bag, entry.slot)
+        ClickAuctionSellItemButton()
+        ClearCursor()
+        local totalPrice = NormalizePrice(unitPrice * quantity)
+        ok, err = pcall(OldPostFunc, totalPrice, totalPrice, db.duration, quantity, 1)
+        detail = ("x%d via %s @ %s total (via %s)"):format(quantity, OldPostFuncName, FormatMoney(totalPrice), source)
+    end
+
+    return ok, err, detail, nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Hover + keybind: hover an item and press the key (default END, or set
+-- your own under Key Bindings, or in this addon's Options panel) to post it
+-- immediately. Works regardless of which bag/bank/mail addon is showing the
+-- item, since they all still use Blizzard's GameTooltip.
+-- ---------------------------------------------------------------------------
+function QuickPost_PostHoveredKey()
+    if InCombatLockdown() then
+        print(ERR .. "Can't post while in combat.")
+        return
+    end
+    if not IsAHOpen() then
+        print(ERR .. "Open the Auction House first.")
+        return
+    end
+    if not (NewAH or OldPostFunc) then
+        print(ERR .. "No posting API found on this client - can't post.")
+        return
+    end
+    if not (GameTooltip and GameTooltip:IsShown()) then
+        print(WARN .. "Hover an item first, then press this key.")
+        return
+    end
+
+    local _, link = GameTooltip:GetItem()
+    if not link then
+        print(WARN .. "No item under your cursor.")
+        return
+    end
+    local itemID = GetItemIDFromLink(link)
+    if not itemID then
+        print(ERR .. "Couldn't identify that item.")
+        return
+    end
+
+    local bag, slot, count, foundLink = FindBagSlotForItem(itemID)
+    if not bag then
+        print(WARN .. "Couldn't find that item in your bags to post.")
+        return
+    end
+
+    local entry = { bag = bag, slot = slot, itemID = itemID, count = count, link = foundLink or link }
+    local ok, err, detail, skipReason = PostSingleEntry(entry)
+
+    if skipReason then
+        print(WARN .. ("Couldn't post %s - %s."):format(entry.link, skipReason))
+    elseif ok then
+        print(PREFIX .. ("Posted %s %s."):format(entry.link, detail))
+    else
+        print(ERR .. ("Failed to post %s: %s"):format(entry.link, tostring(err)))
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Keybinding entry point (see Bindings.xml)
+-- ---------------------------------------------------------------------------
+BINDING_HEADER_QUICKPOST = "Quick Post"
+BINDING_NAME_QUICKPOST_POST = "Post Hovered Item"
+
+-- Auto-assign a default key the first time this addon ever runs, so it works
+-- immediately without a trip to Key Bindings.
+local bindLoader = CreateFrame("Frame")
+bindLoader:RegisterEvent("PLAYER_LOGIN")
+bindLoader:SetScript("OnEvent", function()
+    if db.defaultBindSet then return end
+    db.defaultBindSet = true
+    if not GetBindingKey("QUICKPOST_POST") then
+        SetBinding("END", "QUICKPOST_POST")
+        SaveBindings(GetCurrentBindingSet())
+        print(PREFIX .. "Keybind set: hover an item at the Auction House and press END to post it. Change it anytime under Key Bindings > Quick Post, or this addon's Options panel.")
+    end
+end)
+
+-- ---------------------------------------------------------------------------
+-- Options panel
+-- ---------------------------------------------------------------------------
+local function CaptureKeyLabel(key)
+    return key or "Not Bound"
+end
+
+local function BuildOptionsPanel()
+    local panel = CreateFrame("Frame")
+    panel.name = "Quick Post"
+
+    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetText("Quick Post")
+
+    local subtitle = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
+    subtitle:SetWidth(520)
+    subtitle:SetJustifyH("LEFT")
+    subtitle:SetText("Hover an item at the Auction House and press the key below to post it immediately, priced from Auctionator/Auctioneer's last scanned price.")
+
+    -- Keybind capture
+    local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    keyLabel:SetPoint("TOPLEFT", subtitle, "BOTTOMLEFT", 0, -24)
+    keyLabel:SetText("Post key:")
+
+    local keyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    keyButton:SetSize(160, 24)
+    keyButton:SetPoint("LEFT", keyLabel, "RIGHT", 12, 0)
+    keyButton:SetText(CaptureKeyLabel(GetBindingKey("QUICKPOST_POST")))
+
+    local capturing = false
+    local captureFrame = CreateFrame("Frame", nil, panel)
+    captureFrame:Hide()
+    captureFrame:EnableKeyboard(true)
+    captureFrame:EnableMouse(true)
+    captureFrame:SetPropagateKeyboardInput(false)
+
+    local function StopCapture()
+        capturing = false
+        captureFrame:Hide()
+        keyButton:SetText(CaptureKeyLabel(GetBindingKey("QUICKPOST_POST")))
+    end
+
+    local function ApplyKey(key)
+        local existing = GetBindingKey("QUICKPOST_POST")
+        if existing then
+            SetBinding(existing, nil)
+        end
+        SetBinding(key, "QUICKPOST_POST")
+        SaveBindings(GetCurrentBindingSet())
+        StopCapture()
+    end
+
+    keyButton:SetScript("OnClick", function()
+        capturing = true
+        keyButton:SetText("Press a key...")
+        captureFrame:Show()
+    end)
+
+    captureFrame:SetScript("OnKeyDown", function(self, key)
+        if key == "ESCAPE" then
+            StopCapture()
+            return
+        end
+        if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL"
+            or key == "LALT" or key == "RALT" or key == "UNKNOWN" then
+            return
+        end
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyKey(prefix .. key)
+    end)
+
+    captureFrame:SetScript("OnMouseDown", function(self, button)
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyKey(prefix .. button)
+    end)
+
+    local clearButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clearButton:SetSize(70, 24)
+    clearButton:SetPoint("LEFT", keyButton, "RIGHT", 8, 0)
+    clearButton:SetText("Clear")
+    clearButton:SetScript("OnClick", function()
+        local existing = GetBindingKey("QUICKPOST_POST")
+        if existing then
+            SetBinding(existing, nil)
+            SaveBindings(GetCurrentBindingSet())
+        end
+        StopCapture()
+    end)
+
+    -- Duration
+    local durationLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    durationLabel:SetPoint("TOPLEFT", keyLabel, "BOTTOMLEFT", 0, -28)
+    durationLabel:SetText("Duration:")
+
+    local durationButtons = {}
+    local DURATIONS = { { value = 1, label = "12h" }, { value = 2, label = "24h" }, { value = 3, label = "48h" } }
+    local function RefreshDurationButtons()
+        for _, entry in ipairs(durationButtons) do
+            if entry.value == db.duration then
+                entry.button:LockHighlight()
+            else
+                entry.button:UnlockHighlight()
+            end
+        end
+    end
+    local prevAnchor = durationLabel
+    for i, d in ipairs(DURATIONS) do
+        local btn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+        btn:SetSize(60, 24)
+        if i == 1 then
+            btn:SetPoint("LEFT", durationLabel, "RIGHT", 12, 0)
+        else
+            btn:SetPoint("LEFT", prevAnchor, "RIGHT", 6, 0)
+        end
+        btn:SetText(d.label)
+        btn:SetScript("OnClick", function()
+            db.duration = d.value
+            RefreshDurationButtons()
+        end)
+        prevAnchor = btn
+        table.insert(durationButtons, { value = d.value, button = btn })
+    end
+    RefreshDurationButtons()
+
+    -- Undercut
+    local undercutLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    undercutLabel:SetPoint("TOPLEFT", durationLabel, "BOTTOMLEFT", 0, -28)
+    undercutLabel:SetText("Undercut by (copper):")
+
+    local undercutBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    undercutBox:SetSize(60, 24)
+    undercutBox:SetPoint("LEFT", undercutLabel, "RIGHT", 16, 0)
+    undercutBox:SetAutoFocus(false)
+    undercutBox:SetNumeric(true)
+    undercutBox:SetNumber(db.undercut)
+    undercutBox:SetScript("OnEnterPressed", function(self)
+        local n = self:GetNumber()
+        if n and n > 0 then
+            db.undercut = n
+        end
+        self:ClearFocus()
+    end)
+    undercutBox:SetScript("OnEditFocusLost", function(self)
+        local n = self:GetNumber()
+        if n and n > 0 then
+            db.undercut = n
+        else
+            self:SetNumber(db.undercut)
+        end
+    end)
+
+    panel:SetScript("OnShow", function()
+        keyButton:SetText(CaptureKeyLabel(GetBindingKey("QUICKPOST_POST")))
+        undercutBox:SetNumber(db.undercut)
+        RefreshDurationButtons()
+    end)
+
+    if Settings and Settings.RegisterCanvasLayoutCategory then
+        local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
+        category.ID = panel.name
+        Settings.RegisterAddOnCategory(category)
+        QuickPost_OptionsCategory = category
+    elseif InterfaceOptions_AddCategory then
+        InterfaceOptions_AddCategory(panel)
+        QuickPost_OptionsPanel = panel
+    end
+
+    return panel
+end
+
+local optionsPanel = BuildOptionsPanel()
+
+function QuickPost_OpenOptions()
+    if Settings and Settings.OpenToCategory and QuickPost_OptionsCategory then
+        Settings.OpenToCategory(QuickPost_OptionsCategory.ID)
+    elseif InterfaceOptionsFrame_OpenToCategory and QuickPost_OptionsPanel then
+        InterfaceOptionsFrame_OpenToCategory(QuickPost_OptionsPanel)
+        InterfaceOptionsFrame_OpenToCategory(QuickPost_OptionsPanel)
+    else
+        print(ERR .. "Couldn't open the options panel on this client.")
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Slash commands
+-- ---------------------------------------------------------------------------
+SLASH_QUICKPOST1 = "/qp"
+SLASH_QUICKPOST2 = "/quickpost"
+SlashCmdList["QUICKPOST"] = function(msg)
+    local cmd, rest = msg:match("^(%S*)%s*(.-)$")
+    cmd = (cmd or ""):lower()
+
+    if cmd == "post" then
+        QuickPost_PostHoveredKey()
+
+    elseif cmd == "duration" then
+        local n = tonumber(rest)
+        if n == 1 or n == 2 or n == 3 then
+            db.duration = n
+            print(PREFIX .. "Duration set to " .. ({ "12h", "24h", "48h" })[n] .. ".")
+        else
+            print(ERR .. "Usage: /qp duration 1|2|3  (12h/24h/48h)")
+        end
+
+    elseif cmd == "undercut" then
+        local n = tonumber(rest)
+        if n then
+            db.undercut = n
+            print(PREFIX .. "Will undercut the last scanned price by " .. n .. " copper.")
+        else
+            print(ERR .. "Usage: /qp undercut <copper>")
+        end
+
+    elseif cmd == "options" or cmd == "config" then
+        QuickPost_OpenOptions()
+
+    else
+        print(PREFIX .. "Commands: /qp post | duration <1-3> | undercut <copper> | options")
+        print(PREFIX .. "Hover an item at the Auction House and press your keybind (default END) to post it.")
+    end
+end
