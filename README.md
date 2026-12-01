@@ -2,7 +2,17 @@
 
 Three independent features in one addon: quick Auction House posting, quick
 mailing of flagged items to an alt, and quick-vendoring of flagged items.
-None of the three depends on any other.
+None of the three depends on any other, though they do share one thing:
+**profiles**. Create a profile in any one of the three Options panels (or
+`/qp`/`/qm`/`/qv profile switch <name>`) and it's immediately selectable in
+the other two as well - a single "Main" profile can cover your posting
+duration/undercut, your mail recipient, and your vendor auto-sell setting
+all at once, for this character or any other you assign it to.
+
+> **Updating from an older version?** This version adds a new shared
+> SavedVariable for profiles. A plain `/reload` may not fully pick it up -
+> do a full relog (exit to character select, or restart the client) once
+> after updating.
 
 ## AH QuickPost (Auction House)
 
@@ -30,15 +40,16 @@ standalone - no other addon required.
   its BoE/reagent overrides), and undercut amount without editing saved
   variables by hand.
 - **Profiles**: duration/undercut settings live in a named profile instead of
-  directly on a character. A dropdown at the top of the panel lists every
-  profile - pick one to switch this character to it instantly (no reload
-  needed). Buttons next to it create, rename, or delete profiles, mark one
-  default for brand-new characters, and assign the selected profile to any
-  character by name - even one you aren't logged into right now - so one
-  profile can cover several characters without visiting each of them.
-  Characters sharing a profile share its settings live: change the
-  duration on one and every character on that profile sees the change
-  immediately.
+  directly on a character - the same profile list (and the same active
+  profile per character) shared with AH QuickMail and AH QuickVendor's
+  panels too. A dropdown at the top of the panel lists every profile - pick
+  one to switch this character to it instantly (no reload needed). Buttons
+  next to it create, rename, or delete profiles, mark one default for
+  brand-new characters, and assign the selected profile to any character
+  by name - even one you aren't logged into right now - so one profile can
+  cover several characters without visiting each of them. Characters
+  sharing a profile share its settings live: change the duration on one
+  and every character on that profile sees the change immediately.
 - **Save Settings** button at the bottom of the panel: everything above
   already saves the instant you set it, but this gives an explicit,
   visible confirmation (and force-commits anything still sitting in a text
@@ -96,13 +107,14 @@ them off to whichever alt you use as a bank or auction character.
   several messages to the same person in a row (once you run out of
   attachment slots) doesn't need retyping the name each time. Typing over it
   at the mailbox for a one-off recipient doesn't change your saved default.
-- **Profiles**: the default recipient lives in a named profile (its own
-  independent system from AH QuickPost's profiles above - same idea, no
-  shared data). A dropdown picks which profile this character uses, with
-  buttons to create, rename, delete, mark one default, or assign the
-  selected profile to any character by name, so e.g. all your gathering
-  alts can share one "Mail to Bank" profile without setting the recipient
-  on each one individually.
+- **Profiles**: the default recipient lives in a named profile - the same
+  shared profile list as AH QuickPost's and AH QuickVendor's panels, so
+  switching to "Main" here also means you're on "Main" everywhere else. A
+  dropdown picks which profile this character uses, with buttons to
+  create, rename, delete, mark one default, or assign the selected
+  profile to any character by name, so e.g. all your gathering alts can
+  share one "Mail to Bank" profile without setting the recipient on each
+  one individually.
 - If you have more flagged items than fit in one message, Fill Mail attaches
   as many as it can and tells you how many are left over. Send that message,
   open a new one to the same recipient, and press Fill Mail again to pick up
@@ -146,11 +158,11 @@ automatically the moment you open one, or on demand.
   a live flagged-item count and a **Sell Flagged Items** button, for
   whenever auto-sell is off, or you flagged something new while the vendor
   window was already open.
-- **Profiles**: the auto-sell setting lives in a named profile, its own
-  independent system from the other two features' profiles (same idea, no
-  shared data). A dropdown picks which profile this character uses, with
-  buttons to create, rename, delete, mark one default, or assign the
-  selected profile to any character by name.
+- **Profiles**: the auto-sell setting lives in a named profile - the same
+  shared profile list as AH QuickPost's and AH QuickMail's panels. A
+  dropdown picks which profile this character uses, with buttons to
+  create, rename, delete, mark one default, or assign the selected
+  profile to any character by name.
 
 ### Commands
 

@@ -11,121 +11,61 @@
 -- value is never silently replaced by a reload or an addon update.
 AHQuickMailDB = AHQuickMailDB or {}             -- account-wide: profiles, keybind-set flag
 local rootDB = AHQuickMailDB
+rootDB.profiles = rootDB.profiles or {} -- ["profile name"] = { recipient }
 
--- Profiles: a named default-recipient setting, kept account-wide so it's
--- identical and *live* for every character assigned to it - change the
--- recipient on one and every character sharing that profile sees the new
--- recipient immediately. Own profile system, separate from AH QuickPost's
--- (same pattern, no shared code/state) per this addon's independence from
--- that feature. See the Profiles section of this panel to switch, create,
--- delete, or assign a profile to any character (even one not logged in).
-rootDB.profiles = rootDB.profiles or {}
-rootDB.defaultProfile = rootDB.defaultProfile or "Default"
-rootDB.charProfile = rootDB.charProfile or {}
-rootDB.knownChars = rootDB.knownChars or {}
-
-local function CharKey(name, realm)
-    name = name or UnitName("player") or "?"
-    realm = realm or GetRealmName() or "?"
-    return name .. "-" .. realm
-end
-
-local myCharKey = CharKey()
-rootDB.knownChars[myCharKey] = true
-
-local activeProfileName = rootDB.charProfile[myCharKey]
-if not activeProfileName or not rootDB.profiles[activeProfileName] then
-    activeProfileName = rootDB.defaultProfile
-    rootDB.charProfile[myCharKey] = activeProfileName
-end
-rootDB.profiles[activeProfileName] = rootDB.profiles[activeProfileName] or {}
-local db = rootDB.profiles[activeProfileName]
-
--- One-time migration: versions before profiles existed stored the
--- recipient directly on rootDB. Fold it into this character's now-active
--- profile once, so nobody's saved recipient resets on update.
-if db.recipient == nil then db.recipient = rootDB.recipient end
-
-local function GetActiveProfileName()
-    return rootDB.charProfile[myCharKey]
-end
-
-local function GetProfileNames()
-    local names = {}
-    for name in pairs(rootDB.profiles) do
-        table.insert(names, name)
+-- Which profile is active (the name, the full list, the default, which
+-- character is on which) is shared account-wide across AH QuickPost/
+-- QuickMail/QuickVendor - see AHQuickShared.lua, loaded first. This file
+-- only owns the actual *setting* (the default recipient) stored per
+-- profile name above; calling AHQuickShared's functions isn't a
+-- dependency on QuickPost or QuickVendor specifically - it's the same
+-- neutral shared file they also call.
+local function EnsureProfile(name)
+    local p = rootDB.profiles[name]
+    if not p then
+        p = {}
+        rootDB.profiles[name] = p
     end
-    table.sort(names)
-    return names
+    -- One-time migration: versions before profiles existed stored the
+    -- recipient directly on rootDB. Fold it into this character's
+    -- now-active profile once, so nobody's saved recipient resets.
+    if p.recipient == nil then p.recipient = rootDB.recipient end
+    return p
 end
 
--- See AHQuickPost.lua's SwitchProfile for why this reassigns the `db`
--- upvalue directly rather than through a wrapper - every function below
--- that closes over `db` sees the new profile's recipient instantly.
-local function SwitchProfile(profileName)
-    rootDB.profiles[profileName] = rootDB.profiles[profileName] or {}
-    rootDB.charProfile[myCharKey] = profileName
-    db = rootDB.profiles[profileName]
-end
-
-local function AssignProfileToCharacter(charKey, profileName)
-    rootDB.profiles[profileName] = rootDB.profiles[profileName] or {}
-    if charKey == myCharKey then
-        SwitchProfile(profileName)
-    else
-        rootDB.charProfile[charKey] = profileName
+-- One-time migration: before the shared profile system existed, this
+-- module tracked its own independent active-profile assignment
+-- (rootDB.charProfile, now unused going forward). If the now-shared
+-- active profile name doesn't have a recipient here yet, but this
+-- module's own previous assignment did, carry that content over once,
+-- rather than silently starting blank just because the shared system
+-- picked a name this module hadn't used before.
+do
+    local sharedActive = AHQuickShared.GetActiveProfileName()
+    local legacyActive = rootDB.charProfile and rootDB.charProfile[AHQuickShared.myCharKey]
+    if legacyActive and legacyActive ~= sharedActive and rootDB.profiles[legacyActive] and not rootDB.profiles[sharedActive] then
+        rootDB.profiles[sharedActive] = rootDB.profiles[legacyActive]
     end
 end
 
-local function DeleteProfile(profileName)
-    local names = GetProfileNames()
-    if #names <= 1 then
-        return false, "can't delete the only profile"
-    end
-    rootDB.profiles[profileName] = nil
-    if rootDB.defaultProfile == profileName then
-        for _, n in ipairs(names) do
-            if n ~= profileName then
-                rootDB.defaultProfile = n
-                break
-            end
+local db = EnsureProfile(AHQuickShared.GetActiveProfileName())
+
+-- See AHQuickPost.lua's matching listener for why `db` is reassigned
+-- directly rather than through a wrapper.
+local RefreshPanel -- assigned once BuildOptionsPanel below builds its RefreshAll
+AHQuickShared.OnProfileChanged(function(event, a, b)
+    if event == "rename" then
+        local oldName, newName = a, b
+        if rootDB.profiles[oldName] and not rootDB.profiles[newName] then
+            rootDB.profiles[newName] = rootDB.profiles[oldName]
+            rootDB.profiles[oldName] = nil
         end
+    elseif event == "delete" then
+        rootDB.profiles[a] = nil
     end
-    for charKey, assigned in pairs(rootDB.charProfile) do
-        if assigned == profileName then
-            rootDB.charProfile[charKey] = rootDB.defaultProfile
-        end
-    end
-    SwitchProfile(GetActiveProfileName())
-    return true
-end
-
--- See AHQuickPost.lua's RenameProfile - same logic, own copy.
-local function RenameProfile(oldName, newName)
-    if not rootDB.profiles[oldName] then
-        return false, "no such profile"
-    end
-    if not newName or newName == "" then
-        return false, "new name can't be empty"
-    end
-    if newName == oldName then
-        return true
-    end
-    if rootDB.profiles[newName] then
-        return false, "a profile named '" .. newName .. "' already exists"
-    end
-    rootDB.profiles[newName] = rootDB.profiles[oldName]
-    rootDB.profiles[oldName] = nil
-    if rootDB.defaultProfile == oldName then
-        rootDB.defaultProfile = newName
-    end
-    for charKey, assigned in pairs(rootDB.charProfile) do
-        if assigned == oldName then
-            rootDB.charProfile[charKey] = newName
-        end
-    end
-    return true
-end
+    db = EnsureProfile(AHQuickShared.GetActiveProfileName())
+    if RefreshPanel then RefreshPanel() end
+end)
 
 AHQuickMailCharDB = AHQuickMailCharDB or {}      -- per-character: which item IDs are flagged to mail
 AHQuickMailCharDB.flagged = AHQuickMailCharDB.flagged or {}
@@ -515,247 +455,14 @@ local function CaptureKeyLabel(key)
     return key or "Not Bound"
 end
 
--- Own copy of AH QuickPost's AddHelpText helper (not shared, on purpose -
--- see the file header on why these two files don't call into each other).
-local function AddHelpText(panel, anchorTo, text, hoverOwner)
-    local help = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    help:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -4)
-    help:SetWidth(520)
-    help:SetJustifyH("LEFT")
-    help:SetText(text)
-
-    if hoverOwner then
-        hoverOwner:HookScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetText(text, nil, nil, nil, nil, true)
-            GameTooltip:Show()
-        end)
-        hoverOwner:HookScript("OnLeave", function()
-            GameTooltip:Hide()
-        end)
-    end
-
-    return help
-end
-
--- Thin horizontal rule used to visually separate panel sections (own copy,
--- not shared, same reasoning as AddHelpText above).
-local function AddSeparator(panel, anchorTo, yOffset)
-    local sep = panel:CreateTexture(nil, "ARTWORK")
-    sep:SetColorTexture(1, 1, 1, 0.12)
-    sep:SetSize(520, 1)
-    sep:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, yOffset or -16)
-    return sep
-end
-
--- ---------------------------------------------------------------------------
--- Profiles section (own independent system - see the comment above
--- rootDB.profiles at the top of this file). A dropdown lists every
--- existing profile and switches this character to whichever one is
--- picked; the row of buttons below it create, rename, or delete profiles,
--- mark one default, and assign the selected profile to any character by
--- name - including one not currently logged in. Anything needing typed
--- input uses a small popup dialog instead of a permanent text box.
--- ---------------------------------------------------------------------------
-local function BuildProfileSection(panel, anchorTo, notifyChanged)
-    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -28)
-    label:SetText("Profile:")
-
-    local dropdown = CreateFrame("Frame", "AHQuickMailProfileDropdown", panel, "UIDropDownMenuTemplate")
-    dropdown:SetPoint("LEFT", label, "RIGHT", 2, -2)
-    UIDropDownMenu_SetWidth(dropdown, 160)
-
-    local defaultTag = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    defaultTag:SetPoint("LEFT", dropdown, "RIGHT", -6, 2)
-
-    local newButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    newButton:SetSize(64, 22)
-    newButton:SetText("New...")
-    newButton:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -12)
-
-    local renameButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    renameButton:SetSize(80, 22)
-    renameButton:SetText("Rename...")
-    renameButton:SetPoint("LEFT", newButton, "RIGHT", 6, 0)
-
-    local deleteButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    deleteButton:SetSize(64, 22)
-    deleteButton:SetText("Delete")
-    deleteButton:SetPoint("LEFT", renameButton, "RIGHT", 6, 0)
-
-    local defaultButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    defaultButton:SetSize(100, 22)
-    defaultButton:SetText("Make Default")
-    defaultButton:SetPoint("LEFT", deleteButton, "RIGHT", 6, 0)
-
-    local assignButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    assignButton:SetSize(150, 22)
-    assignButton:SetText("Assign to Character...")
-    assignButton:SetPoint("LEFT", defaultButton, "RIGHT", 6, 0)
-
-    local switchHelp = AddHelpText(panel, newButton,
-        "The default recipient below belongs to the selected profile. Characters sharing a profile share that recipient live - change it on one and every character on it sees the change immediately.",
-        nil)
-
-    local charListText = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    charListText:SetPoint("TOPLEFT", switchHelp, "BOTTOMLEFT", 0, -10)
-    charListText:SetWidth(520)
-    charListText:SetJustifyH("LEFT")
-
-    local Refresh = function()
-        local active = GetActiveProfileName()
-        UIDropDownMenu_Initialize(dropdown, function()
-            for _, name in ipairs(GetProfileNames()) do
-                local info = UIDropDownMenu_CreateInfo()
-                info.text = name
-                info.checked = (name == active)
-                info.func = function()
-                    SwitchProfile(name)
-                    if notifyChanged then notifyChanged() end
-                end
-                UIDropDownMenu_AddButton(info)
-            end
-        end)
-        UIDropDownMenu_SetText(dropdown, active)
-        defaultTag:SetText(active == rootDB.defaultProfile and "|cff33ff99(default)|r" or "")
-        if deleteButton.SetEnabled then deleteButton:SetEnabled(#GetProfileNames() > 1) end
-
-        local lines = {}
-        local keys = {}
-        for k in pairs(rootDB.knownChars) do table.insert(keys, k) end
-        table.sort(keys)
-        for _, k in ipairs(keys) do
-            table.insert(lines, ("  %s - %s"):format(k, rootDB.charProfile[k] or rootDB.defaultProfile))
-        end
-        charListText:SetText("Known characters:\n" .. (#lines > 0 and table.concat(lines, "\n") or "  (none yet)"))
-    end
-
-    -- See AHQuickPost.lua's GetPopupEditBox comment - this client's popup
-    -- skin exposes the edit box as `self.EditBox` (capitalized), not the
-    -- older lowercase `self.editBox`, which threw a nil-index error here.
-    local function GetPopupEditBox(self)
-        return self.EditBox or self.editBox
-    end
-
-    StaticPopupDialogs["AHQUICKMAIL_NEW_PROFILE"] = {
-        text = "New profile name:",
-        button1 = "Create",
-        button2 = "Cancel",
-        hasEditBox = true,
-        maxLetters = 32,
-        OnShow = function(self)
-            local editBox = GetPopupEditBox(self)
-            editBox:SetText("")
-            editBox:SetFocus()
-        end,
-        OnAccept = function(self)
-            local name = GetPopupEditBox(self):GetText()
-            if name and name ~= "" then
-                SwitchProfile(name)
-                print(PREFIX .. "Created and switched to profile '" .. name .. "'.")
-                if notifyChanged then notifyChanged() end
-            end
-        end,
-        EditBoxOnEnterPressed = function(self) self:GetParent().button1:Click() end,
-        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
-        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
-    }
-    StaticPopupDialogs["AHQUICKMAIL_RENAME_PROFILE"] = {
-        text = "Rename profile '%s' to:",
-        button1 = "Rename",
-        button2 = "Cancel",
-        hasEditBox = true,
-        maxLetters = 32,
-        OnShow = function(self, data)
-            local editBox = GetPopupEditBox(self)
-            editBox:SetText(data or "")
-            editBox:HighlightText()
-            editBox:SetFocus()
-        end,
-        OnAccept = function(self, data)
-            local oldName = data or GetActiveProfileName()
-            local newName = GetPopupEditBox(self):GetText()
-            local ok, err = RenameProfile(oldName, newName)
-            if ok then
-                print(PREFIX .. ("Renamed profile '%s' to '%s'."):format(oldName, newName))
-                if notifyChanged then notifyChanged() end
-            else
-                print(ERR .. "Couldn't rename - " .. (err or "unknown error") .. ".")
-            end
-        end,
-        EditBoxOnEnterPressed = function(self) self:GetParent().button1:Click() end,
-        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
-        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
-    }
-    StaticPopupDialogs["AHQUICKMAIL_DELETE_PROFILE"] = {
-        text = "Delete profile '%s'? Any character on it falls back to the default profile.",
-        button1 = "Delete",
-        button2 = "Cancel",
-        OnAccept = function(self, data)
-            local name = data or GetActiveProfileName()
-            local ok, err = DeleteProfile(name)
-            if ok then
-                print(PREFIX .. ("Deleted profile '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
-                if notifyChanged then notifyChanged() end
-            else
-                print(ERR .. "Couldn't delete this profile - " .. err .. ".")
-            end
-        end,
-        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
-    }
-    StaticPopupDialogs["AHQUICKMAIL_ASSIGN_PROFILE"] = {
-        text = "Assign profile '%s' to character (Name or Name-Realm):",
-        button1 = "Assign",
-        button2 = "Cancel",
-        hasEditBox = true,
-        maxLetters = 48,
-        OnShow = function(self)
-            local editBox = GetPopupEditBox(self)
-            editBox:SetText("")
-            editBox:SetFocus()
-        end,
-        OnAccept = function(self, data)
-            local profileName = data or GetActiveProfileName()
-            local typed = GetPopupEditBox(self):GetText()
-            if typed and typed ~= "" then
-                local name, realm = typed:match("^(.-)-(.+)$")
-                local charKey = (name and realm) and CharKey(name, realm) or CharKey(typed, nil)
-                AssignProfileToCharacter(charKey, profileName)
-                print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, profileName,
-                    charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
-                if notifyChanged then notifyChanged() end
-            end
-        end,
-        EditBoxOnEnterPressed = function(self) self:GetParent().button1:Click() end,
-        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
-        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
-    }
-
-    newButton:SetScript("OnClick", function()
-        StaticPopup_Show("AHQUICKMAIL_NEW_PROFILE")
-    end)
-    renameButton:SetScript("OnClick", function()
-        local name = GetActiveProfileName()
-        StaticPopup_Show("AHQUICKMAIL_RENAME_PROFILE", name, nil, name)
-    end)
-    deleteButton:SetScript("OnClick", function()
-        local name = GetActiveProfileName()
-        StaticPopup_Show("AHQUICKMAIL_DELETE_PROFILE", name, nil, name)
-    end)
-    defaultButton:SetScript("OnClick", function()
-        rootDB.defaultProfile = GetActiveProfileName()
-        print(PREFIX .. ("'%s' is now the default profile for new characters."):format(GetActiveProfileName()))
-        Refresh()
-    end)
-    assignButton:SetScript("OnClick", function()
-        local name = GetActiveProfileName()
-        StaticPopup_Show("AHQUICKMAIL_ASSIGN_PROFILE", name, nil, name)
-    end)
-
-    Refresh()
-    return charListText, Refresh
-end
+-- AddHelpText/AddSeparator are generic layout helpers, and the whole
+-- Profiles section (dropdown, buttons, popup dialogs) is now shared code
+-- in AHQuickShared.lua as AHQuickShared.BuildProfileSection, since the
+-- same profile is selected in all three feature panels. Aliased here so
+-- the rest of this file's existing AddHelpText/AddSeparator call sites
+-- don't need to change.
+local AddHelpText = AHQuickShared.AddHelpText
+local AddSeparator = AHQuickShared.AddSeparator
 
 local function BuildOptionsPanel()
     local panel = CreateFrame("Frame")
@@ -775,12 +482,11 @@ local function BuildOptionsPanel()
     subtitle:SetJustifyH("LEFT")
     subtitle:SetText("Hover any item, anywhere, and press the key below to flag or unflag it for mailing. At a mailbox, open the Send Mail tab and use the Fill Mail panel to attach all flagged items to your default recipient.")
 
-    -- Profiles (forward-declared RefreshAll so the section can trigger a
-    -- full panel refresh immediately after a switch/create/delete)
-    local RefreshAll
-    local profileListText, RefreshProfiles = BuildProfileSection(panel, subtitle, function()
-        if RefreshAll then RefreshAll() end
-    end)
+    -- Profiles: shared dropdown/buttons, same profile selectable from AH
+    -- QuickPost's and AH QuickVendor's panels too - see AHQuickShared.lua.
+    local profileListText, RefreshProfiles = AHQuickShared.BuildProfileSection(panel, subtitle,
+        "AHQuickMailProfileDropdown", "AHQUICKMAIL", "AH QuickMail",
+        "The default recipient below belongs to it.")
 
     local profileSep = AddSeparator(panel, profileListText)
 
@@ -946,19 +652,20 @@ local function BuildOptionsPanel()
         if text and text ~= "" then
             db.recipient = text
         end
-        print(PREFIX .. ("Settings saved to profile '%s' (character %s)."):format(GetActiveProfileName(), myCharKey))
+        print(PREFIX .. ("Settings saved to profile '%s' (character %s)."):format(AHQuickShared.GetActiveProfileName(), AHQuickShared.myCharKey))
     end)
     AddHelpText(panel, saveButton,
         "Everything above already saves as you set it - this just makes sure anything still being typed is committed too, and confirms it in chat.",
         saveButton)
 
-    RefreshAll = function()
+    local function RefreshAll()
         RefreshProfiles()
         keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")))
         recipientBox:SetText(db.recipient or "")
         flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
     end
     panel:SetScript("OnShow", RefreshAll)
+    RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile
 
     if Settings and Settings.RegisterCanvasLayoutSubcategory and AHQuickPost_OptionsCategory then
         -- Nested under AH QuickPost's own category, set up by
@@ -1033,40 +740,40 @@ SlashCmdList["AHQUICKMAIL"] = function(msg)
         local sub, subrest = rest:match("^(%S*)%s*(.-)$")
         sub = (sub or ""):lower()
         if sub == "" or sub == "list" then
-            print(PREFIX .. "Current profile: " .. GetActiveProfileName())
-            print(PREFIX .. "All profiles: " .. table.concat(GetProfileNames(), ", "))
-            print(PREFIX .. "Default for new characters: " .. rootDB.defaultProfile)
-            for charKey, profileName in pairs(rootDB.charProfile) do
+            print(PREFIX .. "Current profile: " .. AHQuickShared.GetActiveProfileName() .. " (shared across AH QuickPost/QuickMail/QuickVendor)")
+            print(PREFIX .. "All profiles: " .. table.concat(AHQuickShared.GetProfileNames(), ", "))
+            print(PREFIX .. "Default for new characters: " .. AHQuickShared.GetDefaultProfile())
+            for charKey, profileName in pairs(AHQuickShared.GetCharProfile()) do
                 print(PREFIX .. ("  %s -> %s"):format(charKey, profileName))
             end
         elseif sub == "switch" or sub == "new" then
             if subrest == "" then
                 print(ERR .. "Usage: /qm profile switch <name>")
             else
-                SwitchProfile(subrest)
+                AHQuickShared.SwitchProfile(subrest)
                 print(PREFIX .. "Switched to profile '" .. subrest .. "'.")
             end
         elseif sub == "delete" then
-            local name = GetActiveProfileName()
-            local ok, err = DeleteProfile(name)
+            local name = AHQuickShared.GetActiveProfileName()
+            local ok, err = AHQuickShared.DeleteProfile(name)
             if ok then
-                print(PREFIX .. ("Deleted '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
+                print(PREFIX .. ("Deleted '%s'. This character is now on '%s'."):format(name, AHQuickShared.GetActiveProfileName()))
             else
                 print(ERR .. "Couldn't delete - " .. err .. ".")
             end
         elseif sub == "default" then
-            rootDB.defaultProfile = GetActiveProfileName()
-            print(PREFIX .. "'" .. GetActiveProfileName() .. "' is now the default for new characters.")
+            AHQuickShared.SetDefaultProfile(AHQuickShared.GetActiveProfileName())
+            print(PREFIX .. "'" .. AHQuickShared.GetActiveProfileName() .. "' is now the default for new characters.")
         elseif sub == "assign" then
             local charName, profileName = subrest:match("^(%S+)%s+(%S+)$")
             if not charName then
                 print(ERR .. "Usage: /qm profile assign <CharName[-Realm]> <ProfileName>")
             else
                 local name, realm = charName:match("^(.-)-(.+)$")
-                local charKey = (name and realm) and CharKey(name, realm) or CharKey(charName, nil)
-                AssignProfileToCharacter(charKey, profileName)
+                local charKey = (name and realm) and AHQuickShared.CharKey(name, realm) or AHQuickShared.CharKey(charName, nil)
+                AHQuickShared.AssignProfileToCharacter(charKey, profileName)
                 print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, profileName,
-                    charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
+                    charKey == AHQuickShared.myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
             end
         else
             print(ERR .. "Usage: /qm profile [list | switch <name> | delete | default | assign <char[-realm]> <profile>]")

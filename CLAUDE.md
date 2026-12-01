@@ -40,10 +40,11 @@ Key facts the workflow depends on:
   in this repo or its history - if it's ever missing/revoked, a new one
   needs to be generated and added as that same secret name.
 - The packaging step must copy every `.lua`/`.xml` file the `.toc` lists -
-  it's been caught twice already (once missing `AHQuickMail.lua`, once
-  missing `AHQuickVendor.lua`) because the step predated those files. Keep
-  it in sync with the `.toc`'s file list every time a new source file is
-  added - this is a recurring mistake, double-check it explicitly.
+  it's been caught missing a just-added file twice already (`AHQuickMail.lua`,
+  then `AHQuickVendor.lua`). Keep it in sync with the `.toc`'s file list
+  every time a new source file is added (`AHQuickShared.lua` was added
+  proactively, but this is a recurring mistake otherwise) - double-check
+  it explicitly.
 
 ## SavedVariables / settings persistence
 
@@ -76,58 +77,86 @@ Key facts the workflow depends on:
   (price rounding, auction duration labels, game-version ID above) are
   specific to this flavor - see `IsForeverFlavor()` in `AHQuickPost.lua`.
 
-## Profiles (all three modules)
+## Profiles (shared identity, per-module settings)
 
-`AHQuickPost.lua`, `AHQuickMail.lua`, and `AHQuickVendor.lua` each have
-their own independent, hand-rolled profile system (no shared code between
-them, per the no-cross-dependency rule below) with the same shape:
+Profile *identity* - which profile exists, which one each character is on,
+which one is default, which characters are known - is centralized in
+`AHQuickShared.lua`, loaded first (see the `.toc`'s file order; its
+functions must exist before AHQuickPost.lua/AHQuickMail.lua/AHQuickVendor.lua
+run their own top-level code). This is what lets the same profile ("Main",
+say) be selected from all three feature panels at once, which the user
+explicitly asked for after the three were first built with fully
+independent per-module profile systems.
 
-- `rootDB.profiles["Name"] = { ...settings... }` - the actual settings
-  table each module's code reads/writes (`db.duration`, `db.recipient`,
-  etc.) is one of these, not `rootDB` itself.
-- `rootDB.charProfile["Name-Realm"] = "ProfileName"` - which profile each
-  character uses. This lives in the account-wide DB (not a per-character
-  SavedVariable), specifically so a profile can be assigned to a
-  character that isn't even logged in right now - the Options panel's
-  "Assign profile to character" box writes directly into this map.
-- `rootDB.defaultProfile` - which profile a brand-new (never-seen) character
-  starts on.
-- `rootDB.knownChars` - every character name that has ever logged in with
-  the addon, auto-tracked, used only to populate the Options panel's
-  character list.
+- `AHQuickProfilesDB` (new SavedVariable) holds `profileNames` (a set of
+  every profile name that exists), `charProfile["Name-Realm"] =
+  "ProfileName"` (shared across all three modules - assigning it from any
+  one module's "Assign to Character" box affects the other two as well),
+  `defaultProfile`, and `knownChars`.
+- `AHQuickShared.GetActiveProfileName/GetProfileNames/SwitchProfile/
+  RenameProfile/DeleteProfile/AssignProfileToCharacter/SetDefaultProfile/
+  CharKey` are the only functions the three feature files call on this
+  shared identity - calling them is not a dependency on *each other*, only
+  on this neutral shared file, so the "AH QuickMail has no dependency on
+  AH QuickPost" rule (see each file's header comment) still holds.
+- Each feature file still owns its own *settings content* per profile
+  name: `rootDB.profiles["Name"] = { duration, undercut, ... }` for
+  AHQuickPost, `{ recipient }` for AHQuickMail, `{ autoSell }` for
+  AHQuickVendor. `EnsureProfile(name)` in each file creates/defaults that
+  module's own sub-table for a given shared profile name on first use -
+  this is why switching to a profile name a given module has never seen
+  before doesn't error, it just starts that module's settings fresh for
+  that name.
+- Each module registers one `AHQuickShared.OnProfileChanged(function(event,
+  a, b) ... end)` listener (near the top of the file) that keeps its own
+  `db` upvalue in sync whenever the shared active profile changes -
+  *from any of the three panels or slash commands*, not just its own - and
+  calls `RefreshPanel()` (a forward-declared local, assigned to the
+  Options panel's `RefreshAll` once that panel is built) so the visible
+  controls update too, even if a different feature's panel was the one
+  actually open when the user switched profiles.
 - The module-local `db` variable is a plain Lua upvalue, declared once
-  with `local db = rootDB.profiles[...]` and later *reassigned* (not
-  re-declared) by `SwitchProfile`/`DeleteProfile`. Every function defined
-  below that point that references `db` sees the switch immediately,
-  because Lua upvalues are live references to the variable slot, not
-  snapshots - this is what makes switching profiles take effect with no
-  `/reload`. If you ever add a new top-level `local db = ...` anywhere in
-  any of the three files, you'll break this (it'd shadow the upvalue
-  instead of reassigning it) - don't.
-- The Profiles section's UI is a Blizzard `UIDropDownMenuTemplate` dropdown
-  (`UIDropDownMenu_Initialize`/`_SetText`/`_CreateInfo`/`_AddButton`) that
-  lists `GetProfileNames()` and calls `SwitchProfile` on selection, plus a
-  row of plain buttons (New/Rename/Delete/Make Default/Assign to
-  Character) that each open a `StaticPopupDialogs` entry (editbox or
-  confirm-only) instead of a permanent inline text box - this is what
-  keeps the panel to one dropdown + one button row rather than a sprawl of
-  always-visible controls. The three files' dropdown frames and
-  `StaticPopupDialogs` keys are all prefixed per-module
-  (`AHQuickPostProfileDropdown`/`AHQUICKPOST_*_PROFILE`, `AHQuickMail...`,
-  `AHQuickVendor...`) since both namespaces are global and would otherwise
-  collide. The dialogs are registered inside `BuildProfileSection` itself
-  (not at file scope) specifically so their `OnAccept`/`OnShow` handlers
-  can close over `notifyChanged`/`Refresh` directly.
+  with `local db = EnsureProfile(...)` and later *reassigned* (not
+  re-declared) inside that `OnProfileChanged` listener. Every function
+  defined below that point that references `db` sees the switch
+  immediately, because Lua upvalues are live references to the variable
+  slot, not snapshots - this is what makes switching profiles take effect
+  with no `/reload`. If you ever add a new top-level `local db = ...`
+  anywhere in any of the three files, you'll break this (it'd shadow the
+  upvalue instead of reassigning it) - don't.
+- One-time migration (in both `AHQuickShared.lua` and each feature file):
+  before this shared system existed, each of the three files tracked its
+  own independent `rootDB.charProfile`/`defaultProfile`/`profiles`
+  registry. `AHQuickShared.lua` folds every profile name any of them
+  already had into the new shared registry, and seeds each character's
+  shared assignment from whichever module already had one recorded
+  (preferring AH QuickPost's). Each feature file then separately seeds
+  *its own* settings for that shared name from its own prior active
+  profile's content, if it has none yet under the new shared name - so
+  e.g. a user who had "Main" in QuickPost but only ever used QuickMail's
+  default profile still keeps their saved recipient, now filed under
+  "Main" in QuickMail too, instead of it silently resetting to blank.
+  Both migrations are read-only on `AHQuickPostDB`/`AHQuickMailDB`/
+  `AHQuickVendorDB`'s *legacy* fields (`charProfile`, `defaultProfile`) -
+  those fields are left in place afterward, just unused going forward.
+- `AHQuickShared.BuildProfileSection(panel, anchorTo, dropdownName,
+  popupPrefix, displayName, settingsDescription)` builds the whole
+  Profiles UI section (a Blizzard `UIDropDownMenuTemplate` dropdown via
+  `UIDropDownMenu_Initialize`/`_SetText`/`_CreateInfo`/`_AddButton`, plus a
+  row of New/Rename/Delete/Make Default/Assign to Character buttons that
+  each open a `StaticPopupDialogs` entry) - called once per feature file's
+  `BuildOptionsPanel`, each with its own unique `dropdownName` (a global
+  frame name) and `popupPrefix` (a `StaticPopupDialogs` key prefix), since
+  both namespaces are global and three calls with the same name/prefix
+  would collide.
 - **This client's popup skin exposes the StaticPopup edit box as
   `self.EditBox` (capitalized), not the lowercase `self.editBox`** that
   `OnShow`/`OnAccept` handlers reference on most clients - confirmed via an
   in-game error (`attempt to index field 'editBox' (a nil value)`) whose
   traceback showed `Blizzard_StaticPopup_Game/GameDialog.lua`, this
-  client's revamped popup template. Fixed by a small per-file
-  `GetPopupEditBox(self)` helper (`return self.EditBox or self.editBox`)
-  used everywhere a dialog needs its edit box, instead of `self.editBox`
-  directly - keep using that helper in any new dialog added later, on any
-  of the three files.
+  client's revamped popup template. Fixed by `AHQuickShared.GetPopupEditBox(self)`
+  (`return self.EditBox or self.editBox`), used everywhere a dialog needs
+  its edit box - keep using it in any new dialog.
 - Every settings panel also has a "Save Settings" button at the bottom.
   It's not load-bearing - every setting already writes to `db` the instant
   it's set (click, Enter, or tab-away) - it exists only to force-commit
@@ -135,6 +164,10 @@ them, per the no-cross-dependency rule below) with the same shape:
   yet, and to print an explicit confirmation naming the active profile and
   character. Keep this pattern (and the button) in any new module added
   alongside these three.
+- **Adding `AHQuickProfilesDB` as a new SavedVariable needs a full
+  exit-to-character-select-or-desktop relog to take effect, same as any
+  other `## SavedVariables` change** - mention this whenever this change
+  ships (it already has, in the version that introduced shared profiles).
 
 ## Default keybinds already in use
 

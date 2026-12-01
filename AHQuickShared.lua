@@ -1,0 +1,447 @@
+-- AH Shared: small neutral infrastructure shared by AH QuickPost, AH
+-- QuickMail, and AH QuickVendor so all three can share one profile
+-- *identity* - the same named profile ("Main", say), selectable and
+-- renameable from any of their three Options panels, with one shared
+-- "which profile is this character on" pointer - without any of the
+-- three depending on each other's feature code. This file has no
+-- posting/mail/vendor logic of its own, only profile bookkeeping and the
+-- generic options-panel UI building blocks that used to be duplicated
+-- identically in all three. Must load before AHQuickPost.lua/
+-- AHQuickMail.lua/AHQuickVendor.lua (see the .toc file order) since they
+-- call into AHQuickShared at their own top level.
+
+AHQuickProfilesDB = AHQuickProfilesDB or {}
+local db = AHQuickProfilesDB
+db.profileNames = db.profileNames or {}
+db.profileNames["Default"] = true
+db.charProfile = db.charProfile or {}
+db.defaultProfile = db.defaultProfile or "Default"
+db.knownChars = db.knownChars or {}
+
+AHQuickShared = AHQuickShared or {}
+local Shared = AHQuickShared
+
+function Shared.CharKey(name, realm)
+    name = name or UnitName("player") or "?"
+    realm = realm or GetRealmName() or "?"
+    return name .. "-" .. realm
+end
+
+Shared.myCharKey = Shared.CharKey()
+db.knownChars[Shared.myCharKey] = true
+
+-- One-time migration from before this shared file existed, when each of
+-- the three feature files tracked its own independent profile registry
+-- and per-character assignment:
+-- 1. Fold every profile name any of them already had into the shared
+--    registry, so an old profile isn't orphaned just because it was never
+--    used through this shared system.
+-- 2. Seed this character's shared assignment from whichever module
+--    already had one recorded, preferring AH QuickPost's, so an existing
+--    setup doesn't quietly reset to "Default".
+-- Reading AHQuickPostDB/AHQuickMailDB/AHQuickVendorDB here is safe even
+-- though this file loads first - the whole addon's SavedVariables are
+-- injected as globals before any of its files execute, regardless of
+-- file order within the addon.
+local function CollectLegacyNames(legacyDB)
+    if legacyDB and legacyDB.profiles then
+        for name in pairs(legacyDB.profiles) do
+            db.profileNames[name] = true
+        end
+    end
+end
+CollectLegacyNames(AHQuickPostDB)
+CollectLegacyNames(AHQuickMailDB)
+CollectLegacyNames(AHQuickVendorDB)
+
+if not db.charProfile[Shared.myCharKey] then
+    local legacy = (AHQuickPostDB and AHQuickPostDB.charProfile and AHQuickPostDB.charProfile[Shared.myCharKey])
+        or (AHQuickMailDB and AHQuickMailDB.charProfile and AHQuickMailDB.charProfile[Shared.myCharKey])
+        or (AHQuickVendorDB and AHQuickVendorDB.charProfile and AHQuickVendorDB.charProfile[Shared.myCharKey])
+    db.charProfile[Shared.myCharKey] = legacy or db.defaultProfile
+    db.profileNames[db.charProfile[Shared.myCharKey]] = true
+end
+if not db.profileNames[db.charProfile[Shared.myCharKey]] then
+    db.charProfile[Shared.myCharKey] = db.defaultProfile
+end
+
+function Shared.GetActiveProfileName()
+    return db.charProfile[Shared.myCharKey]
+end
+
+function Shared.GetProfileNames()
+    local names = {}
+    for name in pairs(db.profileNames) do
+        table.insert(names, name)
+    end
+    table.sort(names)
+    return names
+end
+
+function Shared.GetDefaultProfile()
+    return db.defaultProfile
+end
+
+function Shared.GetKnownChars()
+    return db.knownChars
+end
+
+function Shared.GetCharProfile()
+    return db.charProfile
+end
+
+-- Listeners: each feature module (and its own Profiles section) registers
+-- a callback here instead of the three of them calling into each other -
+-- fired as (event, a, b) with event one of "switch"/"rename"/"delete"/
+-- "assign". pcall-wrapped so one listener erroring doesn't stop the rest
+-- from running (and doesn't break whichever action triggered it).
+local listeners = {}
+function Shared.OnProfileChanged(fn)
+    table.insert(listeners, fn)
+end
+local function Notify(event, a, b)
+    for _, fn in ipairs(listeners) do
+        pcall(fn, event, a, b)
+    end
+end
+
+function Shared.SwitchProfile(name)
+    db.profileNames[name] = true
+    db.charProfile[Shared.myCharKey] = name
+    Notify("switch", name)
+end
+
+function Shared.RenameProfile(oldName, newName)
+    if not db.profileNames[oldName] then
+        return false, "no such profile"
+    end
+    if not newName or newName == "" then
+        return false, "new name can't be empty"
+    end
+    if newName == oldName then
+        return true
+    end
+    if db.profileNames[newName] then
+        return false, "a profile named '" .. newName .. "' already exists"
+    end
+    db.profileNames[newName] = true
+    db.profileNames[oldName] = nil
+    if db.defaultProfile == oldName then
+        db.defaultProfile = newName
+    end
+    for charKey, assigned in pairs(db.charProfile) do
+        if assigned == oldName then
+            db.charProfile[charKey] = newName
+        end
+    end
+    Notify("rename", oldName, newName)
+    return true
+end
+
+-- Refuses to delete the last remaining profile - there must always be at
+-- least one for new/unassigned characters to land on.
+function Shared.DeleteProfile(name)
+    local names = Shared.GetProfileNames()
+    if #names <= 1 then
+        return false, "can't delete the only profile"
+    end
+    db.profileNames[name] = nil
+    if db.defaultProfile == name then
+        for _, n in ipairs(names) do
+            if n ~= name then
+                db.defaultProfile = n
+                break
+            end
+        end
+    end
+    for charKey, assigned in pairs(db.charProfile) do
+        if assigned == name then
+            db.charProfile[charKey] = db.defaultProfile
+        end
+    end
+    Notify("delete", name)
+    return true
+end
+
+function Shared.SetDefaultProfile(name)
+    db.defaultProfile = name
+end
+
+-- Assigns profileName to charKey without requiring that character to be
+-- logged in - this whole DB is account-wide, so this just writes an entry
+-- that character's own login will read later. If charKey happens to be
+-- this character, switches immediately instead.
+function Shared.AssignProfileToCharacter(charKey, profileName)
+    db.profileNames[profileName] = true
+    if charKey == Shared.myCharKey then
+        Shared.SwitchProfile(profileName)
+    else
+        db.charProfile[charKey] = profileName
+        Notify("assign", charKey, profileName)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Generic options-panel UI helpers - identical in all three modules
+-- before this file existed, kept here once instead of copy-pasted three
+-- times (which is exactly how the same editBox-casing bug had to be fixed
+-- in three places recently).
+-- ---------------------------------------------------------------------------
+
+-- Adds a small always-visible gray description line under a control, and
+-- an on-hover tooltip with the same text, so what each option does is
+-- visible without requiring the player to already know to hover for a
+-- tooltip.
+function Shared.AddHelpText(panel, anchorTo, text, hoverOwner)
+    local help = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    help:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -4)
+    help:SetWidth(520)
+    help:SetJustifyH("LEFT")
+    help:SetText(text)
+
+    if hoverOwner then
+        hoverOwner:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(text, nil, nil, nil, nil, true)
+            GameTooltip:Show()
+        end)
+        hoverOwner:HookScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+    end
+
+    return help
+end
+
+-- Thin horizontal rule used to visually separate panel sections - cheaper
+-- and cleaner than more whitespace alone at telling "settings group"
+-- apart from "settings group" at a glance.
+function Shared.AddSeparator(panel, anchorTo, yOffset)
+    local sep = panel:CreateTexture(nil, "ARTWORK")
+    sep:SetColorTexture(1, 1, 1, 0.12)
+    sep:SetSize(520, 1)
+    sep:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, yOffset or -16)
+    return sep
+end
+
+-- This client's popup skin (Blizzard_StaticPopup_Game/GameDialog.lua)
+-- exposes the edit box as `self.EditBox` (capitalized); other clients use
+-- lowercase `self.editBox`. Covers both - see CLAUDE.md for the error this
+-- fixed.
+function Shared.GetPopupEditBox(self)
+    return self.EditBox or self.editBox
+end
+
+-- ---------------------------------------------------------------------------
+-- Profiles section: a dropdown lists every profile shared across all
+-- three features and switches this character to whichever one is picked;
+-- the row of buttons below it create, rename, or delete profiles, mark
+-- one default, and assign the selected profile to any character by name -
+-- including one not currently logged in, since it's all just account-wide
+-- data. That's how one profile ends up applied to several characters,
+-- and to AH QuickPost/QuickMail/QuickVendor alike for the same character:
+-- they all read/write this same shared registry and assignment.
+--
+-- dropdownName and popupPrefix must each be unique per caller (one of the
+-- three feature files) even though the underlying action is shared, since
+-- dropdown frame names and StaticPopupDialogs keys are both global.
+-- displayName is used only in this section's own chat prefix (e.g.
+-- "AH QuickPost"); settingsDescription is one sentence describing what
+-- this module's own settings (not covered here) belong to the profile.
+-- ---------------------------------------------------------------------------
+function Shared.BuildProfileSection(panel, anchorTo, dropdownName, popupPrefix, displayName, settingsDescription)
+    local PREFIX = ("|cff33ff99%s:|r "):format(displayName)
+    local ERR = ("|cffff4444%s:|r "):format(displayName)
+
+    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -28)
+    label:SetText("Profile:")
+
+    local dropdown = CreateFrame("Frame", dropdownName, panel, "UIDropDownMenuTemplate")
+    dropdown:SetPoint("LEFT", label, "RIGHT", 2, -2)
+    UIDropDownMenu_SetWidth(dropdown, 160)
+
+    local defaultTag = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    defaultTag:SetPoint("LEFT", dropdown, "RIGHT", -6, 2)
+
+    local newButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    newButton:SetSize(64, 22)
+    newButton:SetText("New...")
+    newButton:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -12)
+
+    local renameButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    renameButton:SetSize(80, 22)
+    renameButton:SetText("Rename...")
+    renameButton:SetPoint("LEFT", newButton, "RIGHT", 6, 0)
+
+    local deleteButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    deleteButton:SetSize(64, 22)
+    deleteButton:SetText("Delete")
+    deleteButton:SetPoint("LEFT", renameButton, "RIGHT", 6, 0)
+
+    local defaultButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    defaultButton:SetSize(100, 22)
+    defaultButton:SetText("Make Default")
+    defaultButton:SetPoint("LEFT", deleteButton, "RIGHT", 6, 0)
+
+    local assignButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    assignButton:SetSize(150, 22)
+    assignButton:SetText("Assign to Character...")
+    assignButton:SetPoint("LEFT", defaultButton, "RIGHT", 6, 0)
+
+    local switchHelp = Shared.AddHelpText(panel, newButton,
+        ("Shared across AH QuickPost, AH QuickMail, and AH QuickVendor - the same profile is selected in all three. %s"):format(settingsDescription),
+        nil)
+
+    local charListText = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    charListText:SetPoint("TOPLEFT", switchHelp, "BOTTOMLEFT", 0, -10)
+    charListText:SetWidth(520)
+    charListText:SetJustifyH("LEFT")
+
+    local function Refresh()
+        local active = Shared.GetActiveProfileName()
+        UIDropDownMenu_Initialize(dropdown, function()
+            for _, name in ipairs(Shared.GetProfileNames()) do
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = name
+                info.checked = (name == active)
+                info.func = function()
+                    Shared.SwitchProfile(name)
+                end
+                UIDropDownMenu_AddButton(info)
+            end
+        end)
+        UIDropDownMenu_SetText(dropdown, active)
+        defaultTag:SetText(active == Shared.GetDefaultProfile() and "|cff33ff99(default)|r" or "")
+        if deleteButton.SetEnabled then deleteButton:SetEnabled(#Shared.GetProfileNames() > 1) end
+
+        local lines = {}
+        local keys = {}
+        for k in pairs(Shared.GetKnownChars()) do table.insert(keys, k) end
+        table.sort(keys)
+        local charProfile = Shared.GetCharProfile()
+        for _, k in ipairs(keys) do
+            table.insert(lines, ("  %s - %s"):format(k, charProfile[k] or Shared.GetDefaultProfile()))
+        end
+        charListText:SetText("Known characters:\n" .. (#lines > 0 and table.concat(lines, "\n") or "  (none yet)"))
+    end
+
+    StaticPopupDialogs[popupPrefix .. "_NEW_PROFILE"] = {
+        text = "New profile name:",
+        button1 = "Create",
+        button2 = "Cancel",
+        hasEditBox = true,
+        maxLetters = 32,
+        OnShow = function(self)
+            local editBox = Shared.GetPopupEditBox(self)
+            editBox:SetText("")
+            editBox:SetFocus()
+        end,
+        OnAccept = function(self)
+            local name = Shared.GetPopupEditBox(self):GetText()
+            if name and name ~= "" then
+                Shared.SwitchProfile(name)
+                print(PREFIX .. "Created and switched to profile '" .. name .. "'.")
+            end
+        end,
+        EditBoxOnEnterPressed = function(self) self:GetParent().button1:Click() end,
+        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    StaticPopupDialogs[popupPrefix .. "_RENAME_PROFILE"] = {
+        text = "Rename profile '%s' to:",
+        button1 = "Rename",
+        button2 = "Cancel",
+        hasEditBox = true,
+        maxLetters = 32,
+        OnShow = function(self, data)
+            local editBox = Shared.GetPopupEditBox(self)
+            editBox:SetText(data or "")
+            editBox:HighlightText()
+            editBox:SetFocus()
+        end,
+        OnAccept = function(self, data)
+            local oldName = data or Shared.GetActiveProfileName()
+            local newName = Shared.GetPopupEditBox(self):GetText()
+            local ok, err = Shared.RenameProfile(oldName, newName)
+            if ok then
+                print(PREFIX .. ("Renamed profile '%s' to '%s'."):format(oldName, newName))
+            else
+                print(ERR .. "Couldn't rename - " .. (err or "unknown error") .. ".")
+            end
+        end,
+        EditBoxOnEnterPressed = function(self) self:GetParent().button1:Click() end,
+        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    StaticPopupDialogs[popupPrefix .. "_DELETE_PROFILE"] = {
+        text = "Delete profile '%s'? Any character on it falls back to the default profile - this removes it for AH QuickPost, QuickMail, and QuickVendor alike.",
+        button1 = "Delete",
+        button2 = "Cancel",
+        OnAccept = function(self, data)
+            local name = data or Shared.GetActiveProfileName()
+            local ok, err = Shared.DeleteProfile(name)
+            if ok then
+                print(PREFIX .. ("Deleted profile '%s'. This character is now on '%s'."):format(name, Shared.GetActiveProfileName()))
+            else
+                print(ERR .. "Couldn't delete this profile - " .. err .. ".")
+            end
+        end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    StaticPopupDialogs[popupPrefix .. "_ASSIGN_PROFILE"] = {
+        text = "Assign profile '%s' to character (Name or Name-Realm):",
+        button1 = "Assign",
+        button2 = "Cancel",
+        hasEditBox = true,
+        maxLetters = 48,
+        OnShow = function(self)
+            local editBox = Shared.GetPopupEditBox(self)
+            editBox:SetText("")
+            editBox:SetFocus()
+        end,
+        OnAccept = function(self, data)
+            local profileName = data or Shared.GetActiveProfileName()
+            local typed = Shared.GetPopupEditBox(self):GetText()
+            if typed and typed ~= "" then
+                local name, realm = typed:match("^(.-)-(.+)$")
+                local charKey = (name and realm) and Shared.CharKey(name, realm) or Shared.CharKey(typed, nil)
+                Shared.AssignProfileToCharacter(charKey, profileName)
+                print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, profileName,
+                    charKey == Shared.myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
+            end
+        end,
+        EditBoxOnEnterPressed = function(self) self:GetParent().button1:Click() end,
+        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+
+    newButton:SetScript("OnClick", function()
+        StaticPopup_Show(popupPrefix .. "_NEW_PROFILE")
+    end)
+    renameButton:SetScript("OnClick", function()
+        local name = Shared.GetActiveProfileName()
+        StaticPopup_Show(popupPrefix .. "_RENAME_PROFILE", name, nil, name)
+    end)
+    deleteButton:SetScript("OnClick", function()
+        local name = Shared.GetActiveProfileName()
+        StaticPopup_Show(popupPrefix .. "_DELETE_PROFILE", name, nil, name)
+    end)
+    defaultButton:SetScript("OnClick", function()
+        Shared.SetDefaultProfile(Shared.GetActiveProfileName())
+        print(PREFIX .. ("'%s' is now the default profile for new characters."):format(Shared.GetActiveProfileName()))
+        Refresh()
+    end)
+    assignButton:SetScript("OnClick", function()
+        local name = Shared.GetActiveProfileName()
+        StaticPopup_Show(popupPrefix .. "_ASSIGN_PROFILE", name, nil, name)
+    end)
+
+    -- Keeps this panel's dropdown/known-chars list in sync regardless of
+    -- which module's panel (or slash command) actually changed the
+    -- profile - including this one.
+    Shared.OnProfileChanged(function() Refresh() end)
+
+    Refresh()
+    return charListText, Refresh
+end
