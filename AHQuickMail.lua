@@ -9,8 +9,96 @@
 -- initialize a field with `db.x = db.x or default`, never `db.x = default`
 -- or `AHQuickMailDB = {}`/`AHQuickMailCharDB = {}` outright, so a saved
 -- value is never silently replaced by a reload or an addon update.
-AHQuickMailDB = AHQuickMailDB or {}             -- account-wide: remembered recipient, keybind-set flag
-local db = AHQuickMailDB
+AHQuickMailDB = AHQuickMailDB or {}             -- account-wide: profiles, keybind-set flag
+local rootDB = AHQuickMailDB
+
+-- Profiles: a named default-recipient setting, kept account-wide so it's
+-- identical and *live* for every character assigned to it - change the
+-- recipient on one and every character sharing that profile sees the new
+-- recipient immediately. Own profile system, separate from AH QuickPost's
+-- (same pattern, no shared code/state) per this addon's independence from
+-- that feature. See the Profiles section of this panel to switch, create,
+-- delete, or assign a profile to any character (even one not logged in).
+rootDB.profiles = rootDB.profiles or {}
+rootDB.defaultProfile = rootDB.defaultProfile or "Default"
+rootDB.charProfile = rootDB.charProfile or {}
+rootDB.knownChars = rootDB.knownChars or {}
+
+local function CharKey(name, realm)
+    name = name or UnitName("player") or "?"
+    realm = realm or GetRealmName() or "?"
+    return name .. "-" .. realm
+end
+
+local myCharKey = CharKey()
+rootDB.knownChars[myCharKey] = true
+
+local activeProfileName = rootDB.charProfile[myCharKey]
+if not activeProfileName or not rootDB.profiles[activeProfileName] then
+    activeProfileName = rootDB.defaultProfile
+    rootDB.charProfile[myCharKey] = activeProfileName
+end
+rootDB.profiles[activeProfileName] = rootDB.profiles[activeProfileName] or {}
+local db = rootDB.profiles[activeProfileName]
+
+-- One-time migration: versions before profiles existed stored the
+-- recipient directly on rootDB. Fold it into this character's now-active
+-- profile once, so nobody's saved recipient resets on update.
+if db.recipient == nil then db.recipient = rootDB.recipient end
+
+local function GetActiveProfileName()
+    return rootDB.charProfile[myCharKey]
+end
+
+local function GetProfileNames()
+    local names = {}
+    for name in pairs(rootDB.profiles) do
+        table.insert(names, name)
+    end
+    table.sort(names)
+    return names
+end
+
+-- See AHQuickPost.lua's SwitchProfile for why this reassigns the `db`
+-- upvalue directly rather than through a wrapper - every function below
+-- that closes over `db` sees the new profile's recipient instantly.
+local function SwitchProfile(profileName)
+    rootDB.profiles[profileName] = rootDB.profiles[profileName] or {}
+    rootDB.charProfile[myCharKey] = profileName
+    db = rootDB.profiles[profileName]
+end
+
+local function AssignProfileToCharacter(charKey, profileName)
+    rootDB.profiles[profileName] = rootDB.profiles[profileName] or {}
+    if charKey == myCharKey then
+        SwitchProfile(profileName)
+    else
+        rootDB.charProfile[charKey] = profileName
+    end
+end
+
+local function DeleteProfile(profileName)
+    local names = GetProfileNames()
+    if #names <= 1 then
+        return false, "can't delete the only profile"
+    end
+    rootDB.profiles[profileName] = nil
+    if rootDB.defaultProfile == profileName then
+        for _, n in ipairs(names) do
+            if n ~= profileName then
+                rootDB.defaultProfile = n
+                break
+            end
+        end
+    end
+    for charKey, assigned in pairs(rootDB.charProfile) do
+        if assigned == profileName then
+            rootDB.charProfile[charKey] = rootDB.defaultProfile
+        end
+    end
+    SwitchProfile(GetActiveProfileName())
+    return true
+end
 
 AHQuickMailCharDB = AHQuickMailCharDB or {}      -- per-character: which item IDs are flagged to mail
 AHQuickMailCharDB.flagged = AHQuickMailCharDB.flagged or {}
@@ -215,8 +303,8 @@ BINDING_NAME_AHQUICKMAIL_TOGGLEFLAG = "Toggle Mail Flag on Hovered Item"
 local bindLoader = CreateFrame("Frame")
 bindLoader:RegisterEvent("PLAYER_LOGIN")
 bindLoader:SetScript("OnEvent", function()
-    if db.defaultBindSet then return end
-    db.defaultBindSet = true
+    if rootDB.defaultBindSet then return end
+    rootDB.defaultBindSet = true
     if not GetBindingKey("AHQUICKMAIL_TOGGLEFLAG") then
         SetBinding("HOME", "AHQUICKMAIL_TOGGLEFLAG")
         SaveBindings(GetCurrentBindingSet())
@@ -400,6 +488,207 @@ local function CaptureKeyLabel(key)
     return key or "Not Bound"
 end
 
+-- Own copy of AH QuickPost's AddHelpText helper (not shared, on purpose -
+-- see the file header on why these two files don't call into each other).
+local function AddHelpText(panel, anchorTo, text, hoverOwner)
+    local help = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    help:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -4)
+    help:SetWidth(520)
+    help:SetJustifyH("LEFT")
+    help:SetText(text)
+
+    if hoverOwner then
+        hoverOwner:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(text, nil, nil, nil, nil, true)
+            GameTooltip:Show()
+        end)
+        hoverOwner:HookScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+    end
+
+    return help
+end
+
+-- ---------------------------------------------------------------------------
+-- Profiles section (own independent system - see the comment above
+-- rootDB.profiles at the top of this file for why it's separate from AH
+-- QuickPost's). Switch this character's profile, create new ones, mark
+-- one default, delete the current one, and assign a profile to any
+-- character by name - including one not currently logged in.
+-- ---------------------------------------------------------------------------
+local function BuildProfileSection(panel, anchorTo, notifyChanged)
+    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -28)
+    label:SetText("Profile (this character):")
+
+    local switchButtons = {}
+    local newNameBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    newNameBox:SetSize(130, 24)
+    newNameBox:SetAutoFocus(false)
+
+    local createButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    createButton:SetSize(70, 24)
+    createButton:SetText("Create")
+
+    local defaultButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    defaultButton:SetSize(280, 24)
+
+    local deleteButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    deleteButton:SetSize(140, 24)
+    deleteButton:SetText("Delete This Profile")
+
+    local charLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    charLabel:SetText("Assign profile to character:")
+
+    local charNameBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    charNameBox:SetSize(150, 24)
+    charNameBox:SetAutoFocus(false)
+
+    local assignTargetIndex = 1
+    local assignCycleButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    assignCycleButton:SetSize(110, 24)
+
+    local assignButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    assignButton:SetSize(70, 24)
+    assignButton:SetText("Assign")
+
+    local charListText = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    charListText:SetWidth(520)
+    charListText:SetJustifyH("LEFT")
+
+    local Refresh
+
+    local switchHelp = AddHelpText(panel, label,
+        "The default recipient below belongs to this profile. Characters sharing a profile share that recipient live - change it on one and every character on it sees the change immediately. Type a name and click Create to make (and switch to) a new one.",
+        label)
+
+    defaultButton:SetPoint("TOPLEFT", switchHelp, "BOTTOMLEFT", 0, -10)
+    deleteButton:SetPoint("LEFT", defaultButton, "RIGHT", 10, 0)
+    local defaultHelp = AddHelpText(panel, defaultButton,
+        "A brand-new character (one that's never opened this addon before) starts on whichever profile is marked default.",
+        defaultButton)
+
+    charLabel:SetPoint("TOPLEFT", defaultHelp, "BOTTOMLEFT", 0, -28)
+    charNameBox:SetPoint("LEFT", charLabel, "RIGHT", 12, 0)
+    assignCycleButton:SetPoint("LEFT", charNameBox, "RIGHT", 8, 0)
+    assignButton:SetPoint("LEFT", assignCycleButton, "RIGHT", 8, 0)
+    local charHelp = AddHelpText(panel, charLabel,
+        "Puts any character - even one you're not logged into right now - onto the profile named on the button, so one recipient can cover several sending characters without visiting each one. Omit the realm to use this character's own realm.",
+        charLabel)
+
+    charListText:SetPoint("TOPLEFT", charHelp, "BOTTOMLEFT", 0, -16)
+
+    Refresh = function()
+        for _, b in ipairs(switchButtons) do b:Hide() end
+        wipe(switchButtons)
+
+        local names = GetProfileNames()
+        local active = GetActiveProfileName()
+        local prevAnchor = label
+        for i, name in ipairs(names) do
+            local btn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+            btn:SetSize(math.max(70, #name * 7 + 24), 24)
+            if i == 1 then
+                btn:SetPoint("LEFT", label, "RIGHT", 12, 0)
+            else
+                btn:SetPoint("LEFT", prevAnchor, "RIGHT", 6, 0)
+            end
+            btn:SetText(name)
+            btn:SetScript("OnClick", function()
+                SwitchProfile(name)
+                if notifyChanged then notifyChanged() end
+            end)
+            if name == active then btn:LockHighlight() else btn:UnlockHighlight() end
+            prevAnchor = btn
+            table.insert(switchButtons, btn)
+        end
+
+        newNameBox:ClearAllPoints()
+        newNameBox:SetPoint("LEFT", prevAnchor, "RIGHT", 10, 0)
+        createButton:ClearAllPoints()
+        createButton:SetPoint("LEFT", newNameBox, "RIGHT", 4, 0)
+
+        local assignNames = GetProfileNames()
+        if assignTargetIndex > #assignNames then assignTargetIndex = 1 end
+        assignCycleButton:SetText(assignNames[assignTargetIndex] or active)
+
+        defaultButton:SetText(("Set '%s' as Default for New Characters"):format(active or "?"))
+        if deleteButton.SetEnabled then deleteButton:SetEnabled(#names > 1) end
+
+        local lines = {}
+        local keys = {}
+        for k in pairs(rootDB.knownChars) do table.insert(keys, k) end
+        table.sort(keys)
+        for _, k in ipairs(keys) do
+            table.insert(lines, ("  %s - %s"):format(k, rootDB.charProfile[k] or rootDB.defaultProfile))
+        end
+        charListText:SetText("Known characters:\n" .. (#lines > 0 and table.concat(lines, "\n") or "  (none yet)"))
+    end
+
+    newNameBox:SetScript("OnEnterPressed", function(self)
+        local name = self:GetText()
+        if name and name ~= "" then
+            SwitchProfile(name)
+            self:SetText("")
+            self:ClearFocus()
+            if notifyChanged then notifyChanged() end
+        end
+    end)
+    createButton:SetScript("OnClick", function()
+        local name = newNameBox:GetText()
+        if name and name ~= "" then
+            SwitchProfile(name)
+            newNameBox:SetText("")
+            if notifyChanged then notifyChanged() end
+        end
+    end)
+
+    defaultButton:SetScript("OnClick", function()
+        rootDB.defaultProfile = GetActiveProfileName()
+        print(PREFIX .. ("'%s' is now the default profile for new characters."):format(GetActiveProfileName()))
+        Refresh()
+    end)
+
+    deleteButton:SetScript("OnClick", function()
+        local name = GetActiveProfileName()
+        local ok, err = DeleteProfile(name)
+        if ok then
+            print(PREFIX .. ("Deleted profile '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
+            if notifyChanged then notifyChanged() end
+        else
+            print(ERR .. "Couldn't delete this profile - " .. err .. ".")
+        end
+    end)
+
+    assignCycleButton:SetScript("OnClick", function()
+        local names = GetProfileNames()
+        assignTargetIndex = (assignTargetIndex % #names) + 1
+        assignCycleButton:SetText(names[assignTargetIndex])
+    end)
+
+    assignButton:SetScript("OnClick", function()
+        local typed = charNameBox:GetText()
+        if not typed or typed == "" then
+            print(ERR .. "Type a character name first.")
+            return
+        end
+        local name, realm = typed:match("^(.-)-(.+)$")
+        local charKey = (name and realm) and CharKey(name, realm) or CharKey(typed, nil)
+        local names = GetProfileNames()
+        local targetProfile = names[assignTargetIndex] or GetActiveProfileName()
+        AssignProfileToCharacter(charKey, targetProfile)
+        print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, targetProfile,
+            charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
+        charNameBox:SetText("")
+        if notifyChanged then notifyChanged() end
+    end)
+
+    Refresh()
+    return charListText, Refresh
+end
+
 local function BuildOptionsPanel()
     local panel = CreateFrame("Frame")
     -- Shows as a sub-entry under the "AH QuickPost" addon category (see the
@@ -418,8 +707,15 @@ local function BuildOptionsPanel()
     subtitle:SetJustifyH("LEFT")
     subtitle:SetText("Hover any item, anywhere, and press the key below to flag or unflag it for mailing. At a mailbox, open the Send Mail tab and use the Fill Mail panel to attach all flagged items to your default recipient.")
 
+    -- Profiles (forward-declared RefreshAll so the section can trigger a
+    -- full panel refresh immediately after a switch/create/delete)
+    local RefreshAll
+    local profileListText, RefreshProfiles = BuildProfileSection(panel, subtitle, function()
+        if RefreshAll then RefreshAll() end
+    end)
+
     local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    keyLabel:SetPoint("TOPLEFT", subtitle, "BOTTOMLEFT", 0, -24)
+    keyLabel:SetPoint("TOPLEFT", profileListText, "BOTTOMLEFT", 0, -24)
     keyLabel:SetText("Flag key:")
 
     local keyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
@@ -563,11 +859,13 @@ local function BuildOptionsPanel()
     flaggedHelp:SetJustifyH("LEFT")
     flaggedHelp:SetText("Flags are per-character (based on what's in this character's bags) and persist across sessions until you unflag them.")
 
-    panel:SetScript("OnShow", function()
+    RefreshAll = function()
+        RefreshProfiles()
         keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")))
         recipientBox:SetText(db.recipient or "")
         flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
-    end)
+    end
+    panel:SetScript("OnShow", RefreshAll)
 
     if Settings and Settings.RegisterCanvasLayoutSubcategory and AHQuickPost_OptionsCategory then
         -- Nested under AH QuickPost's own category, set up by
@@ -637,11 +935,56 @@ SlashCmdList["AHQUICKMAIL"] = function(msg)
             print(PREFIX .. ("  bag %d slot %d - itemID %s - %s"):format(stack.bag, stack.slot, tostring(stack.itemID), stack.link or "?"))
         end
 
+    elseif cmd == "profile" then
+        local rest = (msg or ""):match("^%S*%s*(.-)$") or ""
+        local sub, subrest = rest:match("^(%S*)%s*(.-)$")
+        sub = (sub or ""):lower()
+        if sub == "" or sub == "list" then
+            print(PREFIX .. "Current profile: " .. GetActiveProfileName())
+            print(PREFIX .. "All profiles: " .. table.concat(GetProfileNames(), ", "))
+            print(PREFIX .. "Default for new characters: " .. rootDB.defaultProfile)
+            for charKey, profileName in pairs(rootDB.charProfile) do
+                print(PREFIX .. ("  %s -> %s"):format(charKey, profileName))
+            end
+        elseif sub == "switch" or sub == "new" then
+            if subrest == "" then
+                print(ERR .. "Usage: /qm profile switch <name>")
+            else
+                SwitchProfile(subrest)
+                print(PREFIX .. "Switched to profile '" .. subrest .. "'.")
+            end
+        elseif sub == "delete" then
+            local name = GetActiveProfileName()
+            local ok, err = DeleteProfile(name)
+            if ok then
+                print(PREFIX .. ("Deleted '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
+            else
+                print(ERR .. "Couldn't delete - " .. err .. ".")
+            end
+        elseif sub == "default" then
+            rootDB.defaultProfile = GetActiveProfileName()
+            print(PREFIX .. "'" .. GetActiveProfileName() .. "' is now the default for new characters.")
+        elseif sub == "assign" then
+            local charName, profileName = subrest:match("^(%S+)%s+(%S+)$")
+            if not charName then
+                print(ERR .. "Usage: /qm profile assign <CharName[-Realm]> <ProfileName>")
+            else
+                local name, realm = charName:match("^(.-)-(.+)$")
+                local charKey = (name and realm) and CharKey(name, realm) or CharKey(charName, nil)
+                AssignProfileToCharacter(charKey, profileName)
+                print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, profileName,
+                    charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
+            end
+        else
+            print(ERR .. "Usage: /qm profile [list | switch <name> | delete | default | assign <char[-realm]> <profile>]")
+        end
+
     elseif cmd == "options" or cmd == "config" then
         AHQuickMail_OpenOptions()
 
     else
-        print(PREFIX .. "Commands: /qm fill | clear | flagged | debug | options")
+        print(PREFIX .. "Commands: /qm fill | clear | flagged | debug | profile [...] | options")
         print(PREFIX .. "Hover any item and press your flag keybind (default HOME) to flag/unflag it for mailing.")
+        print(PREFIX .. "/qm profile lets you create/switch/delete profiles and assign one to any character, even ones not logged in.")
     end
 end

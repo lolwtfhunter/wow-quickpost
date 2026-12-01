@@ -8,12 +8,117 @@
 -- or `AHQuickPostDB = {}` outright, so a saved value is never silently
 -- replaced by a reload or an addon update that adds something new.
 AHQuickPostDB = AHQuickPostDB or {}
-local db = AHQuickPostDB
+local rootDB = AHQuickPostDB
+
+-- Profiles: named sets of settings (duration/undercut/BoE+reagent
+-- overrides) kept account-wide, so a profile's settings are identical and
+-- *live* for every character assigned to it - edit one and every
+-- character on that profile sees the change immediately, no relog
+-- needed. Each character is assigned to exactly one profile at a time
+-- (rootDB.charProfile), and that assignment can be set for ANY character
+-- name from the Options panel, not only the one currently logged in,
+-- since this is account-wide data regardless of which character is
+-- online right now.
+rootDB.profiles = rootDB.profiles or {}
+rootDB.defaultProfile = rootDB.defaultProfile or "Default" -- profile a brand-new (never-assigned) character starts on
+rootDB.charProfile = rootDB.charProfile or {}               -- ["Name-Realm"] = profile name
+rootDB.knownChars = rootDB.knownChars or {}                 -- ["Name-Realm"] = true, auto-tracked on login, for the Options panel's character list
+
+local function CharKey(name, realm)
+    name = name or UnitName("player") or "?"
+    realm = realm or GetRealmName() or "?"
+    return name .. "-" .. realm
+end
+
+local myCharKey = CharKey()
+rootDB.knownChars[myCharKey] = true
+
+local activeProfileName = rootDB.charProfile[myCharKey]
+if not activeProfileName or not rootDB.profiles[activeProfileName] then
+    activeProfileName = rootDB.defaultProfile
+    rootDB.charProfile[myCharKey] = activeProfileName
+end
+rootDB.profiles[activeProfileName] = rootDB.profiles[activeProfileName] or {}
+local db = rootDB.profiles[activeProfileName]
+
+-- One-time migration: versions before profiles existed stored these
+-- fields directly on rootDB. Fold any into this character's now-active
+-- profile once, so nobody's existing configuration resets on update.
+if db.duration == nil then db.duration = rootDB.duration end
+if db.undercut == nil then db.undercut = rootDB.undercut end
+if db.durationBoE == nil then db.durationBoE = rootDB.durationBoE end
+if db.durationReagent == nil then db.durationReagent = rootDB.durationReagent end
+
 db.duration = db.duration or 2    -- 1/2/3 => short/medium/long tier; the "medium" tier is 8 hours on this client's Forever flavor (see GetDurationLabels/IsForeverFlavor below) - that's the intended default
 db.undercut = db.undercut or 1    -- copper to undercut the last scanned price by
 -- db.durationBoE / db.durationReagent: optional per-category overrides for
 -- Bind on Equip gear/weapons and crafting reagents, respectively. Left nil
 -- (unset) by default, meaning "use db.duration" - see ResolveDuration below.
+
+local function GetActiveProfileName()
+    return rootDB.charProfile[myCharKey]
+end
+
+local function GetProfileNames()
+    local names = {}
+    for name in pairs(rootDB.profiles) do
+        table.insert(names, name)
+    end
+    table.sort(names)
+    return names
+end
+
+-- Switches THIS character to profileName, creating it (with default
+-- settings) first if it doesn't exist yet. Reassigns the `db` upvalue
+-- directly (not through a wrapper table) so every function below that
+-- closes over `db` - pricing, posting, the options panel, slash commands -
+-- sees the new profile's settings instantly, with no /reload needed.
+local function SwitchProfile(profileName)
+    rootDB.profiles[profileName] = rootDB.profiles[profileName] or {}
+    rootDB.charProfile[myCharKey] = profileName
+    db = rootDB.profiles[profileName]
+    db.duration = db.duration or 2
+    db.undercut = db.undercut or 1
+end
+
+-- Assigns profileName to charKey without requiring that character to be
+-- logged in - rootDB is account-wide, so this just writes an entry that
+-- character's own login will read later. If charKey happens to be this
+-- character, switches immediately instead.
+local function AssignProfileToCharacter(charKey, profileName)
+    rootDB.profiles[profileName] = rootDB.profiles[profileName] or {}
+    if charKey == myCharKey then
+        SwitchProfile(profileName)
+    else
+        rootDB.charProfile[charKey] = profileName
+    end
+end
+
+-- Deletes a profile, moving any character (including this one) that was
+-- assigned to it back onto the default profile. Refuses to delete the
+-- last remaining profile - there must always be at least one.
+local function DeleteProfile(profileName)
+    local names = GetProfileNames()
+    if #names <= 1 then
+        return false, "can't delete the only profile"
+    end
+    rootDB.profiles[profileName] = nil
+    if rootDB.defaultProfile == profileName then
+        for _, n in ipairs(names) do
+            if n ~= profileName then
+                rootDB.defaultProfile = n
+                break
+            end
+        end
+    end
+    for charKey, assigned in pairs(rootDB.charProfile) do
+        if assigned == profileName then
+            rootDB.charProfile[charKey] = rootDB.defaultProfile
+        end
+    end
+    SwitchProfile(GetActiveProfileName()) -- keeps `db` valid whether or not this character was on the deleted profile
+    return true
+end
 
 local PREFIX = "|cff33ff99AH QuickPost:|r "
 local WARN = "|cffffcc00AH QuickPost:|r "
@@ -585,8 +690,8 @@ BINDING_NAME_AHQUICKPOST_POST = "Post Hovered Item"
 local bindLoader = CreateFrame("Frame")
 bindLoader:RegisterEvent("PLAYER_LOGIN")
 bindLoader:SetScript("OnEvent", function()
-    if db.defaultBindSet then return end
-    db.defaultBindSet = true
+    if rootDB.defaultBindSet then return end
+    rootDB.defaultBindSet = true
     if not GetBindingKey("AHQUICKPOST_POST") then
         SetBinding("END", "AHQUICKPOST_POST")
         SaveBindings(GetCurrentBindingSet())
@@ -780,6 +885,186 @@ local function BuildDurationOverrideRow(panel, anchorTo, labelText, helpText, fi
     return help, Refresh
 end
 
+-- ---------------------------------------------------------------------------
+-- Profiles section: switch this character's profile, create new ones,
+-- mark one as the default for brand-new characters, delete the current
+-- one, and assign a profile to any character by name - including one
+-- not currently logged in, since it's all just account-wide data. This
+-- is how one profile gets applied to several characters: assign each of
+-- their names to it (or switch to it while logged into each one) and
+-- they all read the same live settings from then on.
+-- ---------------------------------------------------------------------------
+local function BuildProfileSection(panel, anchorTo, notifyChanged)
+    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -28)
+    label:SetText("Profile (this character):")
+
+    local switchButtons = {}
+    local newNameBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    newNameBox:SetSize(130, 24)
+    newNameBox:SetAutoFocus(false)
+
+    local createButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    createButton:SetSize(70, 24)
+    createButton:SetText("Create")
+
+    local defaultButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    defaultButton:SetSize(280, 24)
+
+    local deleteButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    deleteButton:SetSize(140, 24)
+    deleteButton:SetText("Delete This Profile")
+
+    local charLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    charLabel:SetText("Assign profile to character:")
+
+    local charNameBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    charNameBox:SetSize(150, 24)
+    charNameBox:SetAutoFocus(false)
+
+    local assignTargetIndex = 1
+    local assignCycleButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    assignCycleButton:SetSize(110, 24)
+
+    local assignButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    assignButton:SetSize(70, 24)
+    assignButton:SetText("Assign")
+
+    local charListText = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    charListText:SetWidth(520)
+    charListText:SetJustifyH("LEFT")
+
+    local Refresh
+
+    local switchHelp = AddHelpText(panel, label,
+        "Duration, undercut, and the overrides below belong to this profile. Characters sharing a profile share these settings live - change one and every character on it sees the change immediately. Type a name and click Create to make (and switch to) a new one.",
+        label)
+
+    defaultButton:SetPoint("TOPLEFT", switchHelp, "BOTTOMLEFT", 0, -10)
+    deleteButton:SetPoint("LEFT", defaultButton, "RIGHT", 10, 0)
+    local defaultHelp = AddHelpText(panel, defaultButton,
+        "A brand-new character (one that's never opened this addon before) starts on whichever profile is marked default.",
+        defaultButton)
+
+    charLabel:SetPoint("TOPLEFT", defaultHelp, "BOTTOMLEFT", 0, -28)
+    charNameBox:SetPoint("LEFT", charLabel, "RIGHT", 12, 0)
+    assignCycleButton:SetPoint("LEFT", charNameBox, "RIGHT", 8, 0)
+    assignButton:SetPoint("LEFT", assignCycleButton, "RIGHT", 8, 0)
+    local charHelp = AddHelpText(panel, charLabel,
+        "Puts any character - even one you're not logged into right now - onto the profile named on the button, so one profile can cover several characters without visiting each one. Omit the realm to use this character's own realm.",
+        charLabel)
+
+    charListText:SetPoint("TOPLEFT", charHelp, "BOTTOMLEFT", 0, -16)
+
+    Refresh = function()
+        for _, b in ipairs(switchButtons) do b:Hide() end
+        wipe(switchButtons)
+
+        local names = GetProfileNames()
+        local active = GetActiveProfileName()
+        local prevAnchor = label
+        for i, name in ipairs(names) do
+            local btn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+            btn:SetSize(math.max(70, #name * 7 + 24), 24)
+            if i == 1 then
+                btn:SetPoint("LEFT", label, "RIGHT", 12, 0)
+            else
+                btn:SetPoint("LEFT", prevAnchor, "RIGHT", 6, 0)
+            end
+            btn:SetText(name)
+            btn:SetScript("OnClick", function()
+                SwitchProfile(name)
+                if notifyChanged then notifyChanged() end
+            end)
+            if name == active then btn:LockHighlight() else btn:UnlockHighlight() end
+            prevAnchor = btn
+            table.insert(switchButtons, btn)
+        end
+
+        newNameBox:ClearAllPoints()
+        newNameBox:SetPoint("LEFT", prevAnchor, "RIGHT", 10, 0)
+        createButton:ClearAllPoints()
+        createButton:SetPoint("LEFT", newNameBox, "RIGHT", 4, 0)
+
+        local assignNames = GetProfileNames()
+        if assignTargetIndex > #assignNames then assignTargetIndex = 1 end
+        assignCycleButton:SetText(assignNames[assignTargetIndex] or active)
+
+        defaultButton:SetText(("Set '%s' as Default for New Characters"):format(active or "?"))
+        if deleteButton.SetEnabled then deleteButton:SetEnabled(#names > 1) end
+
+        local lines = {}
+        local keys = {}
+        for k in pairs(rootDB.knownChars) do table.insert(keys, k) end
+        table.sort(keys)
+        for _, k in ipairs(keys) do
+            table.insert(lines, ("  %s - %s"):format(k, rootDB.charProfile[k] or rootDB.defaultProfile))
+        end
+        charListText:SetText("Known characters:\n" .. (#lines > 0 and table.concat(lines, "\n") or "  (none yet)"))
+    end
+
+    newNameBox:SetScript("OnEnterPressed", function(self)
+        local name = self:GetText()
+        if name and name ~= "" then
+            SwitchProfile(name)
+            self:SetText("")
+            self:ClearFocus()
+            if notifyChanged then notifyChanged() end
+        end
+    end)
+    createButton:SetScript("OnClick", function()
+        local name = newNameBox:GetText()
+        if name and name ~= "" then
+            SwitchProfile(name)
+            newNameBox:SetText("")
+            if notifyChanged then notifyChanged() end
+        end
+    end)
+
+    defaultButton:SetScript("OnClick", function()
+        rootDB.defaultProfile = GetActiveProfileName()
+        print(PREFIX .. ("'%s' is now the default profile for new characters."):format(GetActiveProfileName()))
+        Refresh()
+    end)
+
+    deleteButton:SetScript("OnClick", function()
+        local name = GetActiveProfileName()
+        local ok, err = DeleteProfile(name)
+        if ok then
+            print(PREFIX .. ("Deleted profile '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
+            if notifyChanged then notifyChanged() end
+        else
+            print(ERR .. "Couldn't delete this profile - " .. err .. ".")
+        end
+    end)
+
+    assignCycleButton:SetScript("OnClick", function()
+        local names = GetProfileNames()
+        assignTargetIndex = (assignTargetIndex % #names) + 1
+        assignCycleButton:SetText(names[assignTargetIndex])
+    end)
+
+    assignButton:SetScript("OnClick", function()
+        local typed = charNameBox:GetText()
+        if not typed or typed == "" then
+            print(ERR .. "Type a character name first.")
+            return
+        end
+        local name, realm = typed:match("^(.-)-(.+)$")
+        local charKey = (name and realm) and CharKey(name, realm) or CharKey(typed, nil)
+        local names = GetProfileNames()
+        local targetProfile = names[assignTargetIndex] or GetActiveProfileName()
+        AssignProfileToCharacter(charKey, targetProfile)
+        print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, targetProfile,
+            charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
+        charNameBox:SetText("")
+        if notifyChanged then notifyChanged() end
+    end)
+
+    Refresh()
+    return charListText, Refresh
+end
+
 local function BuildOptionsPanel()
     local panel = CreateFrame("Frame")
     panel.name = "AH QuickPost"
@@ -794,8 +1079,16 @@ local function BuildOptionsPanel()
     subtitle:SetJustifyH("LEFT")
     subtitle:SetText("Hover an item at the Auction House and press a key below to post it immediately. Prices come from Auctionator/Auctioneer if installed, or from AH QuickPost's own live Auction House scan otherwise.")
 
+    -- Profiles (forward-declared RefreshAll so the section can trigger a
+    -- full panel refresh immediately after a switch/create/delete, not
+    -- just the next time the panel is shown)
+    local RefreshAll
+    local profileListText, RefreshProfiles = BuildProfileSection(panel, subtitle, function()
+        if RefreshAll then RefreshAll() end
+    end)
+
     -- Primary + secondary keybind rows
-    local keyHelp1, RefreshKey1 = BuildKeyRow(panel, subtitle,
+    local keyHelp1, RefreshKey1 = BuildKeyRow(panel, profileListText,
         "Primary key:",
         "Hover an item at the Auction House and press this key to post it instantly.",
         1)
@@ -882,7 +1175,8 @@ local function BuildOptionsPanel()
         "Your posted price is set to the lowest current price minus this many copper, so your auction lists just below it.",
         undercutLabel)
 
-    panel:SetScript("OnShow", function()
+    RefreshAll = function()
+        RefreshProfiles()
         RefreshKey1()
         RefreshKey2()
         durationHelp:SetText("How long each auction runs once posted: " .. table.concat(GetDurationLabels(), ", ") .. ".")
@@ -890,7 +1184,8 @@ local function BuildOptionsPanel()
         RefreshDurationButtons()
         RefreshBoE()
         RefreshReagent()
-    end)
+    end
+    panel:SetScript("OnShow", RefreshAll)
 
     if Settings and Settings.RegisterCanvasLayoutCategory then
         local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
@@ -965,11 +1260,55 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
             print(ERR .. "Usage: /qp undercut <copper>")
         end
 
+    elseif cmd == "profile" then
+        local sub, subrest = rest:match("^(%S*)%s*(.-)$")
+        sub = (sub or ""):lower()
+        if sub == "" or sub == "list" then
+            print(PREFIX .. "Current profile: " .. GetActiveProfileName())
+            print(PREFIX .. "All profiles: " .. table.concat(GetProfileNames(), ", "))
+            print(PREFIX .. "Default for new characters: " .. rootDB.defaultProfile)
+            for charKey, profileName in pairs(rootDB.charProfile) do
+                print(PREFIX .. ("  %s -> %s"):format(charKey, profileName))
+            end
+        elseif sub == "switch" or sub == "new" then
+            if subrest == "" then
+                print(ERR .. "Usage: /qp profile switch <name>")
+            else
+                SwitchProfile(subrest)
+                print(PREFIX .. "Switched to profile '" .. subrest .. "'.")
+            end
+        elseif sub == "delete" then
+            local name = GetActiveProfileName()
+            local ok, err = DeleteProfile(name)
+            if ok then
+                print(PREFIX .. ("Deleted '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
+            else
+                print(ERR .. "Couldn't delete - " .. err .. ".")
+            end
+        elseif sub == "default" then
+            rootDB.defaultProfile = GetActiveProfileName()
+            print(PREFIX .. "'" .. GetActiveProfileName() .. "' is now the default for new characters.")
+        elseif sub == "assign" then
+            local charName, profileName = subrest:match("^(%S+)%s+(%S+)$")
+            if not charName then
+                print(ERR .. "Usage: /qp profile assign <CharName[-Realm]> <ProfileName>")
+            else
+                local name, realm = charName:match("^(.-)-(.+)$")
+                local charKey = (name and realm) and CharKey(name, realm) or CharKey(charName, nil)
+                AssignProfileToCharacter(charKey, profileName)
+                print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, profileName,
+                    charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
+            end
+        else
+            print(ERR .. "Usage: /qp profile [list | switch <name> | delete | default | assign <char[-realm]> <profile>]")
+        end
+
     elseif cmd == "options" or cmd == "config" then
         AHQuickPost_OpenOptions()
 
     else
-        print(PREFIX .. "Commands: /qp post | duration <1-3> | durationboe <1-3|default> | durationreagent <1-3|default> | undercut <copper> | options")
+        print(PREFIX .. "Commands: /qp post | duration <1-3> | durationboe <1-3|default> | durationreagent <1-3|default> | undercut <copper> | profile [...] | options")
         print(PREFIX .. "Hover an item at the Auction House and press your keybind (default END) to post it.")
+        print(PREFIX .. "/qp profile lets you create/switch/delete profiles and assign one to any character, even ones not logged in.")
     end
 end

@@ -74,6 +74,35 @@ Key facts the workflow depends on:
   (price rounding, auction duration labels, game-version ID above) are
   specific to this flavor - see `IsForeverFlavor()` in `AHQuickPost.lua`.
 
+## Profiles (both modules)
+
+Both `AHQuickPost.lua` and `AHQuickMail.lua` each have their own
+independent, hand-rolled profile system (no shared code between them, per
+the no-cross-dependency rule below) with the same shape:
+
+- `rootDB.profiles["Name"] = { ...settings... }` - the actual settings
+  table each module's code reads/writes (`db.duration`, `db.recipient`,
+  etc.) is one of these, not `rootDB` itself.
+- `rootDB.charProfile["Name-Realm"] = "ProfileName"` - which profile each
+  character uses. This lives in the account-wide DB (not a per-character
+  SavedVariable), specifically so a profile can be assigned to a
+  character that isn't even logged in right now - the Options panel's
+  "Assign profile to character" box writes directly into this map.
+- `rootDB.defaultProfile` - which profile a brand-new (never-seen) character
+  starts on.
+- `rootDB.knownChars` - every character name that has ever logged in with
+  the addon, auto-tracked, used only to populate the Options panel's
+  character list.
+- The module-local `db` variable is a plain Lua upvalue, declared once
+  with `local db = rootDB.profiles[...]` and later *reassigned* (not
+  re-declared) by `SwitchProfile`/`DeleteProfile`. Every function defined
+  below that point that references `db` sees the switch immediately,
+  because Lua upvalues are live references to the variable slot, not
+  snapshots - this is what makes switching profiles take effect with no
+  `/reload`. If you ever add a new top-level `local db = ...` anywhere in
+  either file, you'll break this (it'd shadow the upvalue instead of
+  reassigning it) - don't.
+
 ## Known UI/compatibility limits
 
 - The bag-slot flag overlay (a small gold dot) only works on Blizzard's
