@@ -16,18 +16,48 @@ local db -- set (and re-settable) by InitializeOrRepair below
 AHQuickShared = AHQuickShared or {}
 local Shared = AHQuickShared
 
--- GetRealmName() has been observed returning an empty string (not nil) on
--- this server - "or" doesn't catch that ("" is truthy in Lua), which
--- produced a malformed key like "Gibraltar-" with nothing after the dash.
--- Guard against both nil and "" explicitly for name and realm alike.
 local function NonEmpty(value, fallback)
     if value and value ~= "" then return value end
     return fallback
 end
 
+-- GetRealmName() has proven unreliable on this server - "" at some points
+-- in the load sequence, possibly something else at others - and the key
+-- must stay realm-aware regardless (characters on different realms can
+-- share a name). So resolving THIS character's own realm doesn't call
+-- GetRealmName() blind each time: once it has ever returned a real
+-- value for this exact character, that value is cached (keyed by
+-- UnitGUID("player"), the one identifier WoW guarantees is both stable
+-- and realm-specific) and reused whenever GetRealmName() has a bad
+-- moment later, instead of silently computing a different key and
+-- losing track of this character's profile. An explicit realm (e.g.
+-- typed by the user for "Assign to Character", for a character that
+-- isn't the one currently logged in) always bypasses this and is used
+-- exactly as given.
+local function ResolveMyRealmName()
+    local guid = UnitGUID("player")
+    local raw = GetRealmName()
+    if raw and raw ~= "" then
+        if guid then
+            AHQuickProfilesDB.realmByGUID = AHQuickProfilesDB.realmByGUID or {}
+            AHQuickProfilesDB.realmByGUID[guid] = raw
+        end
+        return raw
+    end
+    if guid and AHQuickProfilesDB.realmByGUID and AHQuickProfilesDB.realmByGUID[guid] then
+        return AHQuickProfilesDB.realmByGUID[guid]
+    end
+    return "?"
+end
+
+-- With no name given, resolves THIS character's own key (realm via the
+-- GUID-cached fallback above). With an explicit name (typed input, e.g.
+-- "Assign to Character"), realm is used exactly as given/omitted - no
+-- GUID trickery for a character that isn't the one currently logged in.
 function Shared.CharKey(name, realm)
+    local isSelf = not name
     name = NonEmpty(name, NonEmpty(UnitName("player"), "?"))
-    realm = NonEmpty(realm, NonEmpty(GetRealmName(), "?"))
+    realm = isSelf and ResolveMyRealmName() or NonEmpty(realm, "?")
     return name .. "-" .. realm
 end
 
@@ -61,22 +91,25 @@ local function InitializeOrRepair()
     db.defaultProfile = db.defaultProfile or "Default"
     db.knownChars = db.knownChars or {}
 
+    local playerName = NonEmpty(UnitName("player"), "?")
     Shared.myCharKey = Shared.CharKey()
     db.knownChars[Shared.myCharKey] = true
 
-    -- One-time migration for the CharKey fix above: this character may
-    -- already have data filed under the old malformed key (an empty
-    -- realm name produced "Name-" with nothing after the dash). Move it
-    -- to the corrected key so fixing CharKey doesn't itself look like
-    -- another reset.
-    local playerName = NonEmpty(UnitName("player"), "?")
-    local oldStyleKey = playerName .. "-" .. (GetRealmName() or "?") -- replicates the pre-fix bug exactly, including the "" case
-    if oldStyleKey ~= Shared.myCharKey then
-        if db.charProfile[oldStyleKey] and not db.charProfile[Shared.myCharKey] then
-            db.charProfile[Shared.myCharKey] = db.charProfile[oldStyleKey]
+    -- One-time migration for the two specific malformed key formats this
+    -- addon's own earlier versions produced when GetRealmName() came back
+    -- empty ("Name-" with nothing after the dash, then "Name-?" once a
+    -- fallback was added) - NOT a wildcard sweep of "Name-<anything>",
+    -- since this account may genuinely have two different characters
+    -- sharing this name on different realms, and merging those would be
+    -- a real data-loss bug, not a fix.
+    for _, oldKey in ipairs({ playerName .. "-", playerName .. "-?" }) do
+        if oldKey ~= Shared.myCharKey then
+            if db.charProfile[oldKey] and not db.charProfile[Shared.myCharKey] then
+                db.charProfile[Shared.myCharKey] = db.charProfile[oldKey]
+            end
+            db.charProfile[oldKey] = nil
+            db.knownChars[oldKey] = nil
         end
-        db.charProfile[oldStyleKey] = nil
-        db.knownChars[oldStyleKey] = nil
     end
 
     CollectLegacyNames(AHQuickPostDB)

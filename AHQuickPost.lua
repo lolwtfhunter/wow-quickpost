@@ -18,6 +18,8 @@ rootDB.profiles = rootDB.profiles or {} -- ["profile name"] = { duration, underc
 -- AHQuickShared's functions isn't a dependency on QuickMail or QuickVendor
 -- specifically; it's the same neutral shared file they also call.
 local function EnsureProfile(name)
+    rootDB = AHQuickPostDB -- always re-fetch the live global rather than trust a reference grabbed earlier - see AHQuickShared.lua's InitializeOrRepair comment
+    rootDB.profiles = rootDB.profiles or {}
     local p = rootDB.profiles[name]
     if not p then
         p = {}
@@ -64,6 +66,8 @@ local db = EnsureProfile(AHQuickShared.GetActiveProfileName())
 -- features' panels (or slash commands) changed it.
 local RefreshPanel -- assigned once BuildOptionsPanel below builds its RefreshAll
 AHQuickShared.OnProfileChanged(function(event, a, b)
+    rootDB = AHQuickPostDB -- re-fetch before touching rootDB directly below - EnsureProfile does its own re-fetch, but that runs after this
+    rootDB.profiles = rootDB.profiles or {}
     if event == "rename" then
         local oldName, newName = a, b
         if rootDB.profiles[oldName] and not rootDB.profiles[newName] then

@@ -320,6 +320,69 @@ active profile, all profiles) plus the raw SavedVariables files (same two
 paths above) are the fastest way to gather real evidence, instead of
 reasoning about load order in the abstract.
 
+### Round 3 (v2.7): the real second bug - each feature file's own `rootDB` was never re-fetched
+
+After round 2 shipped, a live report (switching to a different character,
+"Federal Banker") showed **the active profile name resolved correctly
+("Main"), but that profile's actual settings - duration/undercut, mail
+recipient - came back as defaults**, not what had been configured on
+"Main" from another character. This is a *second, separate* bug from
+rounds 1-2, not a recurrence of the identity-resolution one - identity
+(`AHQuickShared.lua`'s `AHQuickProfilesDB`) was correct; the *content*
+(`AHQuickPostDB`/`AHQuickMailDB`/`AHQuickVendorDB`) was not.
+
+Root cause: `AHQuickPost.lua`/`AHQuickMail.lua`/`AHQuickVendor.lua` each
+do `local rootDB = AHQuickPostDB` (etc.) exactly **once**, at file-load
+time, and `EnsureProfile(name)` - called both at file load and again from
+each file's `OnProfileChanged` listener (fired by round 2's
+`PLAYER_ENTERING_WORLD` repair pass) - always read/wrote through that
+same original `rootDB` reference. `AHQuickShared.lua`'s `db`/
+`AHQuickProfilesDB` had already been fixed to always re-fetch the live
+global (round 2); these three files' own `rootDB` had the identical
+vulnerability and was never given the same fix, so the *name* self-
+corrected on the second pass while the *content* stayed stuck on whatever
+`rootDB` pointed to at the very first moment the file executed.
+
+Fixed by applying the exact same "always re-fetch the global, never trust
+a reference grabbed earlier" pattern to all three files: `EnsureProfile`
+now starts with `rootDB = AHQuickPostDB` (etc.) before anything else, and
+each `OnProfileChanged` listener does the same re-fetch before touching
+`rootDB.profiles` directly (the rename/delete handling runs before
+`EnsureProfile` is called, so it needs its own re-fetch too, not just the
+one inside `EnsureProfile`).
+
+### Multi-realm support: `CharKey` keeps the realm, but resolves it defensively
+
+A fix drafted mid-session would have dropped the realm suffix from
+`CharKey` entirely (keying purely on character name) to sidestep
+`GetRealmName()`'s unreliability on this server - **rejected**: the user
+has characters across multiple realms, and a name-only key would silently
+merge two different characters who happen to share a name. Kept realm in
+the key; instead made resolving *this character's own* realm resilient:
+`ResolveMyRealmName()` caches the last realm name `GetRealmName()` ever
+successfully returned for this exact character, keyed by
+`UnitGUID("player")` (the one identifier WoW guarantees is both stable
+and realm-specific), and reuses that cached value whenever `GetRealmName()`
+has a bad moment later instead of computing a different ("?") key and
+losing track of the character. An explicitly-typed name+realm (e.g.
+"Assign to Character") bypasses this entirely and is used as-is - the
+GUID cache only ever applies to resolving *this session's own* character.
+
+The round 1/2 migration (moving data off the old malformed key) was also
+narrowed: it now only moves the two *specific* bad formats this addon's
+own earlier versions produced (`"Name-"`, `"Name-?"`), never a wildcard
+`"Name-<anything>"` sweep - a wildcard would wrongly merge two genuinely
+different characters sharing a name on different realms, which is exactly
+the scenario this fix needs to keep working.
+
+**Still not independently re-verified on a live relog as of this
+writing** - verify with `/qp profile repair` (character key should be
+realm-suffixed, not "?", once `GetRealmName()` has succeeded at least
+once for that character) and by checking that duration/undercut/
+recipient/flagged items match the "Main" profile's real content after
+switching to a different character, not just that the profile *name*
+shown is correct.
+
 ## Options panel content must be wrapped in a real scroll frame
 
 This client's Options window (the in-world "Game"/"AddOns" tabbed one,
