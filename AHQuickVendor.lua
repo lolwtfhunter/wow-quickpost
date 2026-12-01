@@ -448,7 +448,7 @@ local function BuildOptionsPanel()
     -- Everything below parents to `panel`, which this shadows to mean the
     -- scrollable content frame, not outerPanel itself - see
     -- AHQuickShared.CreateScrollableContent's comment for why.
-    local panel, SetContentHeight = AHQuickShared.CreateScrollableContent(outerPanel)
+    local panel, SetContentHeight, bottomBar = AHQuickShared.CreateScrollableContent(outerPanel)
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 16, -16)
@@ -622,17 +622,25 @@ local function BuildOptionsPanel()
 
     -- Save Settings: the auto-sell toggle already saves the instant you
     -- click it - this button exists for the same explicit, visible
-    -- confirmation the other two panels have.
-    local saveButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    -- confirmation the other two panels have. Parented to bottomBar
+    -- (fixed to the bottom of outerPanel, outside the scroll frame), not
+    -- panel, so it stays in view instead of scrolling away below a long
+    -- flagged-items list.
+    local saveButton = CreateFrame("Button", nil, bottomBar, "UIPanelButtonTemplate")
     saveButton:SetSize(140, 26)
-    saveButton:SetPoint("TOPLEFT", flaggedListBottom, "BOTTOMLEFT", 0, -16)
+    saveButton:SetPoint("BOTTOMRIGHT", bottomBar, "BOTTOMRIGHT", -8, 5)
     saveButton:SetText("Save Settings")
     saveButton:SetScript("OnClick", function()
         print(PREFIX .. ("Settings saved to profile '%s' (character %s)."):format(AHQuickShared.GetActiveProfileName(), AHQuickShared.myCharKey))
     end)
-    AddHelpText(panel, saveButton,
-        "Everything above already saves as you set it - this just confirms it in chat.",
-        saveButton)
+    -- A hover tooltip, not AddHelpText's permanent label line - see
+    -- AHQuickPost.lua's matching saveButton for why.
+    saveButton:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Everything above already saves as you set it - this just confirms it in chat.", nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    saveButton:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
     local function RefreshAll()
         RefreshProfiles()

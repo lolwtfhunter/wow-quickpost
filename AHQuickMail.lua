@@ -506,7 +506,7 @@ local function BuildOptionsPanel()
     -- Everything below parents to `panel`, which this shadows to mean the
     -- scrollable content frame, not outerPanel itself - see
     -- AHQuickShared.CreateScrollableContent's comment for why.
-    local panel, SetContentHeight = AHQuickShared.CreateScrollableContent(outerPanel)
+    local panel, SetContentHeight, bottomBar = AHQuickShared.CreateScrollableContent(outerPanel)
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 16, -16)
@@ -643,6 +643,15 @@ local function BuildOptionsPanel()
     recipientBox:HookScript("OnEditFocusLost", function(self)
         db.recipient = self:GetText()
     end)
+    -- Also commit on every keystroke (not just Enter/tab-away/Save): if
+    -- the user types a new recipient and then switches characters
+    -- (closing the panel, or a full relog) without ever triggering those
+    -- events, nothing had actually been written to db yet, so what got
+    -- saved - and what every other character on this profile saw - was
+    -- silently the OLD recipient.
+    recipientBox:HookScript("OnTextChanged", function(self)
+        db.recipient = self:GetText()
+    end)
 
     local recipientHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     recipientHelp:SetPoint("TOPLEFT", recipientLabel, "BOTTOMLEFT", 0, -4)
@@ -711,13 +720,15 @@ local function BuildOptionsPanel()
         end,
     })
 
-    -- Save Settings: the recipient already saves the instant you press
-    -- Enter or tab away - this button force-commits anything still sitting
-    -- in the box, and gives an explicit, visible confirmation that it's
-    -- saved to this character's current profile.
-    local saveButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    -- Save Settings: the recipient already saves the instant you type,
+    -- press Enter, or tab away - this button is mostly a visible
+    -- confirmation that it's saved to this character's current profile.
+    -- Parented to bottomBar (fixed to the bottom of outerPanel, outside
+    -- the scroll frame), not panel, so it stays in view instead of
+    -- scrolling away below a long flagged-items list.
+    local saveButton = CreateFrame("Button", nil, bottomBar, "UIPanelButtonTemplate")
     saveButton:SetSize(140, 26)
-    saveButton:SetPoint("TOPLEFT", flaggedListBottom, "BOTTOMLEFT", 0, -16)
+    saveButton:SetPoint("BOTTOMRIGHT", bottomBar, "BOTTOMRIGHT", -8, 5)
     saveButton:SetText("Save Settings")
     saveButton:SetScript("OnClick", function()
         local text = recipientBox:GetText()
@@ -726,9 +737,14 @@ local function BuildOptionsPanel()
         end
         print(PREFIX .. ("Settings saved to profile '%s' (character %s)."):format(AHQuickShared.GetActiveProfileName(), AHQuickShared.myCharKey))
     end)
-    AddHelpText(panel, saveButton,
-        "Everything above already saves as you set it - this just makes sure anything still being typed is committed too, and confirms it in chat.",
-        saveButton)
+    -- A hover tooltip, not AddHelpText's permanent label line - see
+    -- AHQuickPost.lua's matching saveButton for why.
+    saveButton:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Everything above already saves as you set it - this just makes sure anything still being typed is committed too, and confirms it in chat.", nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    saveButton:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
     local function RefreshAll()
         RefreshProfiles()

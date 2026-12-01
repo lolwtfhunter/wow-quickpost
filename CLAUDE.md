@@ -387,13 +387,62 @@ own earlier versions produced (`"Name-"`, `"Name-?"`), never a wildcard
 different characters sharing a name on different realms, which is exactly
 the scenario this fix needs to keep working.
 
-**Still not independently re-verified on a live relog as of this
-writing** - verify with `/qp profile repair` (character key should be
-realm-suffixed, not "?", once `GetRealmName()` has succeeded at least
-once for that character) and by checking that duration/undercut/
-recipient/flagged items match the "Main" profile's real content after
-switching to a different character, not just that the profile *name*
-shown is correct.
+**Verified on a live relog**: round 3's `rootDB` re-fetch fix confirmed
+working - switching to a different character ("Federal Banker") showed
+"Main"'s real settings, not defaults, for every control **except** two
+specific text edit boxes (Undercut, Default recipient), which still came
+back as defaults and had to be re-typed.
+
+### Round 4 (v2.8): text fields only ever committed on Enter/tab-away/Save
+
+Not a persistence bug at all, in the end - `EnsureProfile`/`RefreshAll`
+were already correctly loading and displaying the real saved value. The
+actual cause: `undercutBox`/`recipientBox` only wrote their typed value
+into `db` on `OnEnterPressed`/`OnEditFocusLost` (or the Save Settings
+button). If the user typed a new value and then switched characters
+(closing the panel, or a full relog) without ever triggering one of
+those three events, **nothing had actually been written to `db` yet** -
+so what got saved to disk, and what every other character on that
+profile then saw, was silently still the *old* value, while the box
+itself kept showing the new one until the panel was closed. Every other
+control (duration buttons, autoSell checkbox, dropdowns) already
+committed immediately on click/toggle, which is why only these two text
+fields showed the symptom.
+
+Fixed by also committing on `OnTextChanged` (every keystroke) for both
+boxes - guarded the same way the existing handlers already are
+(`undercutBox`: only a valid `n > 0`, never a momentarily-empty/invalid
+value; `recipientBox`: no guard, matching its existing no-guard
+semantics on blur/Enter, so clearing it to blank remains a valid way to
+unset the default). `recipientBox`'s hook uses `HookScript`, matching
+the existing `OnEnterPressed`/`OnEditFocusLost` hooks on it (see the
+comment where it's created) - it may be built on
+`AutoCompleteEditBoxTemplate`, which likely defines its own
+`OnTextChanged` for the suggestion dropdown; `SetScript` would silently
+replace that instead of running alongside it.
+
+If a future settings control is added that displays a typed, persistent
+value (not a one-shot action box like "Add" or a profile-rename popup),
+give it the same `OnTextChanged`-commits pattern from the start rather
+than relying on Enter/blur/Save alone - this bug class will recur
+otherwise.
+
+### Save Settings button pinned to the bottom of the window, not the scrollable content
+
+Previously parented to `panel` (the scrollable content) and anchored
+below the last content element, so it scrolled out of view below a long
+flagged-items list - not load-bearing for data loss, but confusing since
+it visually implied "did my settings actually save" when it just meant
+"scroll down more to find the button". `AHQuickShared.CreateScrollableContent`
+now also returns a third value, `bottomBar`: a frame fixed to the bottom
+of `outerPanel` (outside the scroll frame entirely - the scroll frame's
+own bottom anchor is shrunk to leave room for it), and each file's Save
+Settings button is parented to `bottomBar` instead of `panel`. Its
+`AddHelpText` permanent label line was dropped too (it would've rendered
+anchored to a button now living outside the scrollable area it was
+parented into) in favor of a plain hover tooltip, matching how a single
+self-explanatory button doesn't need a permanent caption the way a
+less-obvious setting does.
 
 ## Options panel content must be wrapped in a real scroll frame
 

@@ -378,10 +378,22 @@ end
 -- auto-size to its children, so this must be kept up to date, at least
 -- generously, whenever content that can grow - like the Flagged Items
 -- list - changes).
+-- Reserves a fixed-height strip at the bottom of outerPanel (outside the
+-- scroll frame entirely, not just visually overlaid on it) for controls
+-- that should stay put regardless of how long the scrollable content
+-- gets - e.g. each panel's "Save Settings" button, which used to live
+-- inside the scrollable content itself and so could end up scrolled out
+-- of view below a long flagged-items list.
+local BOTTOM_BAR_HEIGHT = 36
 function Shared.CreateScrollableContent(outerPanel)
+    local bottomBar = CreateFrame("Frame", nil, outerPanel)
+    bottomBar:SetPoint("BOTTOMLEFT", outerPanel, "BOTTOMLEFT", 0, 0)
+    bottomBar:SetPoint("BOTTOMRIGHT", outerPanel, "BOTTOMRIGHT", 0, 0)
+    bottomBar:SetHeight(BOTTOM_BAR_HEIGHT)
+
     local scrollFrame = CreateFrame("ScrollFrame", nil, outerPanel, "UIPanelScrollFrameTemplate")
     scrollFrame:SetPoint("TOPLEFT", outerPanel, "TOPLEFT", 0, -4)
-    scrollFrame:SetPoint("BOTTOMRIGHT", outerPanel, "BOTTOMRIGHT", -28, 4)
+    scrollFrame:SetPoint("BOTTOMRIGHT", outerPanel, "BOTTOMRIGHT", -28, BOTTOM_BAR_HEIGHT)
 
     local content = CreateFrame("Frame", nil, scrollFrame)
     content:SetWidth(560)
@@ -392,7 +404,7 @@ function Shared.CreateScrollableContent(outerPanel)
         content:SetHeight(math.max(height, 1))
     end
 
-    return content, SetContentHeight
+    return content, SetContentHeight, bottomBar
 end
 
 function Shared.BuildProfileSection(panel, anchorTo, dropdownName, popupPrefix, displayName, settingsDescription)

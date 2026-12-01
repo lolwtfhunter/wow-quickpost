@@ -840,7 +840,7 @@ local function BuildOptionsPanel()
     -- Everything below parents to `panel`, which this shadows to mean the
     -- scrollable content frame, not outerPanel itself - see
     -- AHQuickShared.CreateScrollableContent's comment for why.
-    local panel, SetContentHeight = AHQuickShared.CreateScrollableContent(outerPanel)
+    local panel, SetContentHeight, bottomBar = AHQuickShared.CreateScrollableContent(outerPanel)
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 16, -16)
@@ -948,6 +948,19 @@ local function BuildOptionsPanel()
             self:SetNumber(db.undercut)
         end
     end)
+    -- Also commit on every keystroke (not just Enter/tab-away/Save): if
+    -- the user types a new value and then switches characters (closing
+    -- the panel, or a full relog) without ever triggering those events,
+    -- nothing had actually been written to db yet, so what got saved -
+    -- and what every other character on this profile saw - was silently
+    -- the OLD value. Only commits a valid (>0) number, same guard as
+    -- above, so a momentarily-empty box while retyping can't zero it out.
+    undercutBox:SetScript("OnTextChanged", function(self)
+        local n = self:GetNumber()
+        if n and n > 0 then
+            db.undercut = n
+        end
+    end)
     local undercutHelp = AddHelpText(panel, undercutLabel,
         "Your posted price is set to the lowest current price minus this many copper, so your auction lists just below it.",
         undercutLabel)
@@ -955,13 +968,14 @@ local function BuildOptionsPanel()
     local undercutSep = AddSeparator(panel, undercutHelp)
 
     -- Save Settings: every setting above already saves the instant you set
-    -- it (click, Enter, or tabbing away) - this button exists to force-
-    -- commit anything still sitting in a text box you haven't tabbed out
-    -- of yet, and to give an explicit, visible confirmation that it's all
-    -- saved to this character's current profile.
-    local saveButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    -- it (click, Enter, tabbing away, or now just typing) - this button is
+    -- mostly a visible confirmation that it's all saved to this
+    -- character's current profile. Parented to bottomBar (fixed to the
+    -- bottom of outerPanel, outside the scroll frame), not panel, so it
+    -- stays in view instead of scrolling away with the rest of the content.
+    local saveButton = CreateFrame("Button", nil, bottomBar, "UIPanelButtonTemplate")
     saveButton:SetSize(140, 26)
-    saveButton:SetPoint("TOPLEFT", undercutSep, "BOTTOMLEFT", 0, -14)
+    saveButton:SetPoint("BOTTOMRIGHT", bottomBar, "BOTTOMRIGHT", -8, 5)
     saveButton:SetText("Save Settings")
     saveButton:SetScript("OnClick", function()
         local n = undercutBox:GetNumber()
@@ -970,9 +984,16 @@ local function BuildOptionsPanel()
         end
         print(PREFIX .. ("Settings saved to profile '%s' (character %s)."):format(AHQuickShared.GetActiveProfileName(), AHQuickShared.myCharKey))
     end)
-    AddHelpText(panel, saveButton,
-        "Everything above already saves as you set it - this just makes sure anything still being typed is committed too, and confirms it in chat.",
-        saveButton)
+    -- A hover tooltip, not AddHelpText's permanent label line - saveButton
+    -- now lives in bottomBar (fixed, outside the scrollable content), so a
+    -- separate always-visible text line anchored to it would render in the
+    -- wrong place (behind/outside the scroll frame's visible area).
+    saveButton:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Everything above already saves as you set it - this just makes sure anything still being typed is committed too, and confirms it in chat.", nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    saveButton:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
     local function RefreshAll()
         RefreshProfiles()
