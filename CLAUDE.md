@@ -45,6 +45,18 @@ Key facts the workflow depends on:
   every time a new source file is added (`AHQuickShared.lua` was added
   proactively, but this is a recurring mistake otherwise) - double-check
   it explicitly.
+- **There is no API to delete or archive an old file** - confirmed by
+  reading CurseForge's own Upload API docs
+  (`authors.curseforge.com/docs/api`, redirects to a support article)
+  directly: the only documented operations are `upload-file`, `update-file`
+  (can only change an existing file's changelog/releaseType/displayName,
+  not remove or archive it), game dependencies/versions, and Maven/
+  localization endpoints. Nothing else. Each release leaves the previous
+  version's file sitting in the Files list under "Under Review"/
+  "Processing" indefinitely - this is expected, not a bug, and isn't worth
+  re-investigating. Old files are deleted manually in the web UI
+  (`authors.curseforge.com` > this project > Files) as needed; don't
+  attempt to automate it in the release workflow.
 
 ## SavedVariables / settings persistence
 
