@@ -118,6 +118,16 @@ them, per the no-cross-dependency rule below) with the same shape:
   collide. The dialogs are registered inside `BuildProfileSection` itself
   (not at file scope) specifically so their `OnAccept`/`OnShow` handlers
   can close over `notifyChanged`/`Refresh` directly.
+- **This client's popup skin exposes the StaticPopup edit box as
+  `self.EditBox` (capitalized), not the lowercase `self.editBox`** that
+  `OnShow`/`OnAccept` handlers reference on most clients - confirmed via an
+  in-game error (`attempt to index field 'editBox' (a nil value)`) whose
+  traceback showed `Blizzard_StaticPopup_Game/GameDialog.lua`, this
+  client's revamped popup template. Fixed by a small per-file
+  `GetPopupEditBox(self)` helper (`return self.EditBox or self.editBox`)
+  used everywhere a dialog needs its edit box, instead of `self.editBox`
+  directly - keep using that helper in any new dialog added later, on any
+  of the three files.
 - Every settings panel also has a "Save Settings" button at the bottom.
   It's not load-bearing - every setting already writes to `db` the instant
   it's set (click, Enter, or tab-away) - it exists only to force-commit

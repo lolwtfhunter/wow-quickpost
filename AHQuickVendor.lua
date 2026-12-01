@@ -572,15 +572,26 @@ local function BuildProfileSection(panel, anchorTo, notifyChanged)
         charListText:SetText("Known characters:\n" .. (#lines > 0 and table.concat(lines, "\n") or "  (none yet)"))
     end
 
+    -- See AHQuickPost.lua's GetPopupEditBox comment - this client's popup
+    -- skin exposes the edit box as `self.EditBox` (capitalized), not the
+    -- older lowercase `self.editBox`, which threw a nil-index error here.
+    local function GetPopupEditBox(self)
+        return self.EditBox or self.editBox
+    end
+
     StaticPopupDialogs["AHQUICKVENDOR_NEW_PROFILE"] = {
         text = "New profile name:",
         button1 = "Create",
         button2 = "Cancel",
         hasEditBox = true,
         maxLetters = 32,
-        OnShow = function(self) self.editBox:SetText(""); self.editBox:SetFocus() end,
+        OnShow = function(self)
+            local editBox = GetPopupEditBox(self)
+            editBox:SetText("")
+            editBox:SetFocus()
+        end,
         OnAccept = function(self)
-            local name = self.editBox:GetText()
+            local name = GetPopupEditBox(self):GetText()
             if name and name ~= "" then
                 SwitchProfile(name)
                 print(PREFIX .. "Created and switched to profile '" .. name .. "'.")
@@ -598,13 +609,14 @@ local function BuildProfileSection(panel, anchorTo, notifyChanged)
         hasEditBox = true,
         maxLetters = 32,
         OnShow = function(self, data)
-            self.editBox:SetText(data or "")
-            self.editBox:HighlightText()
-            self.editBox:SetFocus()
+            local editBox = GetPopupEditBox(self)
+            editBox:SetText(data or "")
+            editBox:HighlightText()
+            editBox:SetFocus()
         end,
         OnAccept = function(self, data)
             local oldName = data or GetActiveProfileName()
-            local newName = self.editBox:GetText()
+            local newName = GetPopupEditBox(self):GetText()
             local ok, err = RenameProfile(oldName, newName)
             if ok then
                 print(PREFIX .. ("Renamed profile '%s' to '%s'."):format(oldName, newName))
@@ -639,10 +651,14 @@ local function BuildProfileSection(panel, anchorTo, notifyChanged)
         button2 = "Cancel",
         hasEditBox = true,
         maxLetters = 48,
-        OnShow = function(self) self.editBox:SetText(""); self.editBox:SetFocus() end,
+        OnShow = function(self)
+            local editBox = GetPopupEditBox(self)
+            editBox:SetText("")
+            editBox:SetFocus()
+        end,
         OnAccept = function(self, data)
             local profileName = data or GetActiveProfileName()
-            local typed = self.editBox:GetText()
+            local typed = GetPopupEditBox(self):GetText()
             if typed and typed ~= "" then
                 local name, realm = typed:match("^(.-)-(.+)$")
                 local charKey = (name and realm) and CharKey(name, realm) or CharKey(typed, nil)
