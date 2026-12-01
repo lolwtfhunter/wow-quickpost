@@ -178,6 +178,72 @@ binding has never been set (`rootDB.defaultBindSet` guards it per module),
 and the player can always rebind them anyway - but a clashing *default*
 would silently overwrite one of these on first login for a new module.
 
+## Flagged items (AH QuickMail/QuickVendor): per-profile storage, mutual exclusion, list UI
+
+- **Flags moved from per-character to per-profile storage.** Each profile's
+  own sub-table (`rootDB.profiles[name]`) now has a `.flagged` field
+  alongside its other settings (`.recipient` for Mail, `.autoSell` for
+  Vendor) - `db.flagged` (where `db` is the usual reassigned-on-switch
+  upvalue) is the single source of truth everywhere in both files now;
+  there is no more standalone `local flagged` variable. This was an
+  explicit user requirement: flags must be shared by every character on a
+  profile, never auto-wiped by a reload/update, and only ever cleared by
+  deliberate user action (with a confirmation prompt in the GUI).
+- `AHQuickMailCharDB.flagged`/`AHQuickVendorCharDB.flagged` (the old
+  per-character storage) are **legacy and no longer read/written** except
+  once, inside each file's `EnsureProfile`, the very first time a given
+  profile name gets a `.flagged` field on that module (`if p.flagged ==
+  nil then p.flagged = AHQuickXCharDB.flagged end`) - this seeds a brand-
+  new profile from this character's own pre-migration flags rather than
+  starting it blank, but never re-seeds afterward (so clearing a profile's
+  list down to empty stays empty, exactly the "don't auto-wipe, don't
+  auto-reintroduce" behavior that was asked for). `AHQuickMailCharDB`/
+  `AHQuickVendorCharDB` are still declared in the `.toc` (not removed) -
+  purely to avoid triggering another full-relog requirement for a
+  SavedVariables change that isn't otherwise needed.
+- **Mutual exclusion between mail and vendor flags** (an item can be
+  flagged for one or the other, never both - most recent flagging wins)
+  lives in `AHQuickShared.lua`'s `RegisterFlagCategory`/`SetItemFlag`/
+  `IsItemFlagged`. Each file registers its *currently active profile's*
+  flagged table via an **accessor function**, not the table itself -
+  `function() return db.flagged end` - specifically because `db` (and
+  therefore which table is "the" flagged table) changes identity on every
+  profile switch; a captured table reference would go stale the moment the
+  user switched profiles. `AHQuickMail_ToggleFlagHoveredKey`/
+  `AHQuickVendor_ToggleFlagHoveredKey` and the Options panel's Add/Remove
+  controls all go through `AHQuickShared.SetItemFlag(category, itemID,
+  value)` now, never a direct table write - this is what makes the
+  exclusion automatic no matter which of the two UIs (or keybinds) did the
+  flagging. This is the one deliberate point of contact between AH
+  QuickMail and AH QuickVendor; neither calls into the other's file
+  directly, both only call this neutral shared one.
+- **Flagged Items list UI** is `AHQuickShared.BuildFlaggedItemsSection`,
+  built once per module's Options panel: shows every flagged item by
+  icon+name (via `GetItemInfo`/`C_Item.GetItemInfo`, refreshing
+  automatically via the `GET_ITEM_INFO_RECEIVED` event if an item isn't
+  cached yet), each with a Remove button, plus an "Add" edit box that
+  accepts a shift-clicked/pasted item link or a typed item ID
+  (`Shared.GetItemIDFromInput`, built on `GetItemInfoInstant`). Relies on
+  the Options panel's own outer Settings-canvas scroll rather than a
+  custom scroll frame, so it just grows with the list - no virtualization,
+  no cap on item count.
+  - **Shift-click-to-insert only works in a chat edit box by default** -
+    Blizzard's `ChatEdit_InsertLink` only ever targets
+    `ChatEdit_GetActiveWindow()`. `BuildFlaggedItemsSection` works around
+    this by globally reassigning `ChatEdit_InsertLink` once (guarded by a
+    module-level `chatEditInsertLinkHooked` flag so two calls - one per
+    feature file - don't double-hook) to check a registry of "insertable"
+    custom edit boxes first, falling back to the original function
+    otherwise. Keep using this pattern (register any new such box into
+    `insertableEditBoxes`) rather than re-inventing it per box.
+- **Clear All Flags now shows a `StaticPopupDialogs` confirmation**
+  (`AHQUICKMAIL_CLEAR_FLAGS`/`AHQUICKVENDOR_CLEAR_FLAGS`) naming the count
+  and profile before wiping - added because clearing now affects every
+  character sharing that profile, not just the one character it used to.
+  The `/qm clear`/`/qv clear` slash commands intentionally still wipe
+  immediately with no prompt (a deliberate CLI-style exception, not an
+  oversight) - only the GUI button prompts.
+
 ## Known UI/compatibility limits
 
 - The bag-slot flag overlays (a small gold dot for AH QuickMail, bottom-

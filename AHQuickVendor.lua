@@ -12,15 +12,24 @@
 -- value is never silently replaced by a reload or an addon update.
 AHQuickVendorDB = AHQuickVendorDB or {}         -- account-wide: profiles, keybind-set flag
 local rootDB = AHQuickVendorDB
-rootDB.profiles = rootDB.profiles or {} -- ["profile name"] = { autoSell }
+rootDB.profiles = rootDB.profiles or {} -- ["profile name"] = { autoSell, flagged }
+
+-- Legacy per-character flag storage, from before flags moved to living
+-- per-profile below (so every character on a profile shares the exact
+-- same flagged list, the same as its auto-sell setting) - read once
+-- during migration in EnsureProfile, then never touched again. Left
+-- declared (not removed from the .toc) only to avoid an unnecessary extra
+-- relog; AHQuickVendorCharDB.flagged is no longer where flags live.
+AHQuickVendorCharDB = AHQuickVendorCharDB or {}
+AHQuickVendorCharDB.flagged = AHQuickVendorCharDB.flagged or {}
 
 -- Which profile is active (the name, the full list, the default, which
 -- character is on which) is shared account-wide across AH QuickPost/
 -- QuickMail/QuickVendor - see AHQuickShared.lua, loaded first. This file
--- only owns the actual *setting* (auto-sell on vendor open) stored per
--- profile name above; calling AHQuickShared's functions isn't a
--- dependency on QuickPost or QuickMail specifically - it's the same
--- neutral shared file they also call.
+-- only owns the actual *setting* (auto-sell on vendor open) and the
+-- flagged-item list stored per profile name above; calling AHQuickShared's
+-- functions isn't a dependency on QuickPost or QuickMail specifically -
+-- it's the same neutral shared file they also call.
 local function EnsureProfile(name)
     local p = rootDB.profiles[name]
     if not p then
@@ -28,6 +37,17 @@ local function EnsureProfile(name)
         rootDB.profiles[name] = p
     end
     p.autoSell = (p.autoSell == nil) and true or p.autoSell -- sell flagged items the instant a vendor window opens, by default
+    if p.flagged == nil then
+        -- One-time migration: flags used to live per-character
+        -- (AHQuickVendorCharDB.flagged, keyed by item ID). Seed this
+        -- profile's flagged list from this character's own legacy set
+        -- the first time ANY character brings this profile name here, so
+        -- nothing already flagged is lost - this never re-seeds once a
+        -- profile already has a (possibly empty) flagged list of its own,
+        -- even across reloads/updates, matching the explicit "never
+        -- auto-wipe" requirement.
+        p.flagged = AHQuickVendorCharDB.flagged
+    end
     return p
 end
 
@@ -64,10 +84,6 @@ AHQuickShared.OnProfileChanged(function(event, a, b)
     db = EnsureProfile(AHQuickShared.GetActiveProfileName())
     if RefreshPanel then RefreshPanel() end
 end)
-
-AHQuickVendorCharDB = AHQuickVendorCharDB or {}  -- per-character: which item IDs are flagged to vendor
-AHQuickVendorCharDB.flagged = AHQuickVendorCharDB.flagged or {}
-local flagged = AHQuickVendorCharDB.flagged
 
 local PREFIX = "|cff33ff99AH QuickVendor:|r "
 local WARN = "|cffffcc00AH QuickVendor:|r "
@@ -135,12 +151,12 @@ end
 -- pick up later too, and persists across sessions until you unflag it.
 -- ---------------------------------------------------------------------------
 local function IsFlagged(itemID)
-    return itemID and flagged[itemID]
+    return itemID and db.flagged[itemID]
 end
 
 local function CountFlagged()
     local n = 0
-    for _ in pairs(flagged) do n = n + 1 end
+    for _ in pairs(db.flagged) do n = n + 1 end
     return n
 end
 
@@ -198,6 +214,21 @@ local function ForceContainerRefresh()
     end
 end
 
+-- Registers this module's (currently active profile's) flagged-item table
+-- with the shared mutual-exclusion system (see AHQuickShared.lua):
+-- flagging an item here clears it from AH QuickMail's flags, and vice
+-- versa, so an item is never flagged in both at once - whichever flag was
+-- set most recently wins. This is the one deliberate point of contact
+-- between AH QuickMail and AH QuickVendor, both going through this
+-- neutral shared file rather than calling into each other directly. Uses
+-- an accessor (not `db.flagged` captured once) since which table that is
+-- changes whenever the profile switches.
+AHQuickShared.RegisterFlagCategory("vendor", function() return db.flagged end, function(itemID, isFlaggedNow)
+    ForceContainerRefresh()
+    if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+    if RefreshPanel then RefreshPanel() end
+end)
+
 -- Tooltip annotation - works regardless of which bag addon is in use, since
 -- it hangs off Blizzard's shared GameTooltip rather than any specific bag
 -- frame. Distinct color (orange-red) from AH QuickMail's gold tooltip line.
@@ -239,16 +270,13 @@ function AHQuickVendor_ToggleFlagHoveredKey()
         return
     end
 
-    if flagged[itemID] then
-        flagged[itemID] = nil
+    if IsFlagged(itemID) then
+        AHQuickShared.SetItemFlag("vendor", itemID, false)
         print(PREFIX .. ("Unflagged %s."):format(link))
     else
-        flagged[itemID] = true
+        AHQuickShared.SetItemFlag("vendor", itemID, true)
         print(PREFIX .. ("Flagged %s to vendor - sells automatically next time you open a vendor (or use Sell Flagged)."):format(link))
     end
-
-    ForceContainerRefresh()
-    if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
 end
 
 BINDING_HEADER_AHQUICKVENDOR = "AH QuickVendor"
@@ -529,31 +557,57 @@ local function BuildOptionsPanel()
 
     local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     flaggedLabel:SetPoint("TOPLEFT", autoSellSep, "BOTTOMLEFT", 0, -16)
-    flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
+    flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
 
     local clearAllButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     clearAllButton:SetSize(120, 24)
     clearAllButton:SetPoint("LEFT", flaggedLabel, "RIGHT", 12, 0)
     clearAllButton:SetText("Clear All Flags")
+
+    local RefreshFlaggedList -- assigned just below; referenced by the confirm dialog
+
+    StaticPopupDialogs["AHQUICKVENDOR_CLEAR_FLAGS"] = {
+        text = "Clear all %d flagged vendor item(s) for profile '%s'? This affects every character on that profile.",
+        button1 = "Clear",
+        button2 = "Cancel",
+        OnAccept = function()
+            wipe(db.flagged)
+            ForceContainerRefresh()
+            flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+            if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+            if RefreshFlaggedList then RefreshFlaggedList() end
+            print(PREFIX .. "Cleared all vendor flags for this profile.")
+        end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
     clearAllButton:SetScript("OnClick", function()
-        wipe(flagged)
-        ForceContainerRefresh()
-        flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
-        if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+        StaticPopup_Show("AHQUICKVENDOR_CLEAR_FLAGS", CountFlagged(), AHQuickShared.GetActiveProfileName())
     end)
 
     local flaggedHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     flaggedHelp:SetPoint("TOPLEFT", flaggedLabel, "BOTTOMLEFT", 0, -10)
     flaggedHelp:SetWidth(520)
     flaggedHelp:SetJustifyH("LEFT")
-    flaggedHelp:SetText("Flags are per-character (based on what's in this character's bags) and persist across sessions until you unflag them.")
+    flaggedHelp:SetText("Flags belong to this profile, not any one character - every character on it shares the exact same flagged list, which persists across sessions and reloads/updates until you (or Clear All Flags) remove something.")
+
+    local flaggedListBottom
+    flaggedListBottom, RefreshFlaggedList = AHQuickShared.BuildFlaggedItemsSection(panel, flaggedHelp, {
+        displayName = "AH QuickVendor",
+        getFlagged = function() return db.flagged end,
+        setFlag = function(itemID, value) AHQuickShared.SetItemFlag("vendor", itemID, value) end,
+        afterChange = function()
+            ForceContainerRefresh()
+            flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+            if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+        end,
+    })
 
     -- Save Settings: the auto-sell toggle already saves the instant you
     -- click it - this button exists for the same explicit, visible
     -- confirmation the other two panels have.
     local saveButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     saveButton:SetSize(140, 26)
-    saveButton:SetPoint("TOPLEFT", flaggedHelp, "BOTTOMLEFT", 0, -16)
+    saveButton:SetPoint("TOPLEFT", flaggedListBottom, "BOTTOMLEFT", 0, -16)
     saveButton:SetText("Save Settings")
     saveButton:SetScript("OnClick", function()
         print(PREFIX .. ("Settings saved to profile '%s' (character %s)."):format(AHQuickShared.GetActiveProfileName(), AHQuickShared.myCharKey))
@@ -566,7 +620,8 @@ local function BuildOptionsPanel()
         RefreshProfiles()
         keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")))
         RefreshAutoSellButton()
-        flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
+        flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+        RefreshFlaggedList()
     end
     panel:SetScript("OnShow", RefreshAll)
     RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile
@@ -621,14 +676,14 @@ SlashCmdList["AHQUICKVENDOR"] = function(msg)
         AHQuickVendor_SellFlagged()
 
     elseif cmd == "clear" then
-        wipe(flagged)
+        wipe(db.flagged)
         ForceContainerRefresh()
         if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
-        print(PREFIX .. "Cleared all vendor flags.")
+        print(PREFIX .. "Cleared all vendor flags for profile '" .. AHQuickShared.GetActiveProfileName() .. "'.")
 
     elseif cmd == "flagged" then
-        print(PREFIX .. CountFlagged() .. " item(s) flagged to vendor.")
-        for itemID in pairs(flagged) do
+        print(PREFIX .. CountFlagged() .. " item(s) flagged to vendor (profile '" .. AHQuickShared.GetActiveProfileName() .. "').")
+        for itemID in pairs(db.flagged) do
             print(PREFIX .. "  flagged itemID: " .. tostring(itemID))
         end
 

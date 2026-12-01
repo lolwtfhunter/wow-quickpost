@@ -375,7 +375,7 @@ function Shared.BuildProfileSection(panel, anchorTo, dropdownName, popupPrefix, 
         timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
     }
     StaticPopupDialogs[popupPrefix .. "_DELETE_PROFILE"] = {
-        text = "Delete profile '%s'? Any character on it falls back to the default profile - this removes it for AH QuickPost, QuickMail, and QuickVendor alike.",
+        text = "Delete profile '%s'? Any character on it falls back to the default profile, and its settings AND flagged items are discarded - this removes it for AH QuickPost, QuickMail, and QuickVendor alike.",
         button1 = "Delete",
         button2 = "Cancel",
         OnAccept = function(self, data)
@@ -444,4 +444,253 @@ function Shared.BuildProfileSection(panel, anchorTo, dropdownName, popupPrefix, 
 
     Refresh()
     return charListText, Refresh
+end
+
+-- ---------------------------------------------------------------------------
+-- Flag coordination: an item can be flagged for mail or for vendoring, but
+-- never both at once - whichever flag was set most recently wins, clearing
+-- the other automatically. Each feature registers an *accessor function*
+-- for its own currently-active profile's flagged-items table (not the
+-- table itself - which table that is changes whenever the profile
+-- switches) plus a callback to refresh its own UI when a flag changes,
+-- including when this steals a flag the OTHER feature just had. This is
+-- the one deliberate point of contact between AH QuickMail and AH
+-- QuickVendor, and only because the user explicitly asked for this
+-- exclusivity - neither calls into the other's file directly, both go
+-- through this neutral one.
+-- ---------------------------------------------------------------------------
+local flagCategories = {}
+
+function Shared.RegisterFlagCategory(name, getFlaggedFn, onChanged)
+    flagCategories[name] = { getFlagged = getFlaggedFn, onChanged = onChanged }
+end
+
+function Shared.IsItemFlagged(name, itemID)
+    local entry = flagCategories[name]
+    if not entry or not itemID then return false end
+    return entry.getFlagged()[itemID] and true or false
+end
+
+-- Sets (or clears) itemID's flag under category `name`. Setting it clears
+-- the item from every OTHER registered category first, so it's never
+-- flagged in two categories at once and the most recent flagging action
+-- always wins.
+function Shared.SetItemFlag(name, itemID, value)
+    local entry = flagCategories[name]
+    if not entry or not itemID then return end
+    if value then
+        for otherName, otherEntry in pairs(flagCategories) do
+            if otherName ~= name then
+                local otherFlagged = otherEntry.getFlagged()
+                if otherFlagged[itemID] then
+                    otherFlagged[itemID] = nil
+                    if otherEntry.onChanged then pcall(otherEntry.onChanged, itemID, false) end
+                end
+            end
+        end
+        entry.getFlagged()[itemID] = true
+    else
+        entry.getFlagged()[itemID] = nil
+    end
+    if entry.onChanged then pcall(entry.onChanged, itemID, value and true or false) end
+end
+
+-- ---------------------------------------------------------------------------
+-- Flagged Items list: a clean list of every currently flagged item (icon +
+-- quality-colored link, not just a bare item ID), each with a Remove
+-- button, plus a box to add one by shift-clicking it in (like any chat
+-- edit box), pasting its link, or typing its item ID. Relies on the
+-- Options panel's own outer scroll (from the Settings canvas category)
+-- rather than its own scroll frame, so it just grows with the list.
+-- ---------------------------------------------------------------------------
+local insertableEditBoxes = {}
+local chatEditInsertLinkHooked = false
+
+-- Lets a plain custom EditBox receive shift-clicked item links the same
+-- way a chat edit box does. Blizzard's own shift-click handler only ever
+-- inserts into ChatEdit_GetActiveWindow()'s box, so without this hook a
+-- custom box never receives anything no matter how it's focused. Falls
+-- through to the original behavior for every other case.
+local function EnsureChatEditInsertLinkHook()
+    if chatEditInsertLinkHooked then return end
+    chatEditInsertLinkHooked = true
+    local orig = ChatEdit_InsertLink
+    ChatEdit_InsertLink = function(text)
+        for _, box in ipairs(insertableEditBoxes) do
+            if box:IsVisible() and box:HasFocus() then
+                box:Insert(text)
+                return true
+            end
+        end
+        return orig(text)
+    end
+end
+
+local function GetItemDisplay(itemID)
+    if C_Item and C_Item.GetItemInfo then
+        return C_Item.GetItemInfo(itemID)
+    end
+    return GetItemInfo(itemID)
+end
+
+-- Accepts a shift-clicked/pasted item link, a plain item link string, or a
+-- typed item ID - whatever GetItemInfoInstant can resolve.
+function Shared.GetItemIDFromInput(text)
+    if not text or text == "" then return nil end
+    local value = tonumber(text) or text
+    if C_Item and C_Item.GetItemInfoInstant then
+        return C_Item.GetItemInfoInstant(value)
+    end
+    return GetItemInfoInstant(value)
+end
+
+-- opts: { displayName, getFlagged (fn() -> table), setFlag (fn(itemID,
+-- value)), afterChange (fn, optional) }. Returns (bottomAnchor, Refresh)
+-- like BuildProfileSection - bottomAnchor is a persistent frame whose
+-- position is kept up to date as the list grows/shrinks, so content
+-- anchored below it (created once, at panel-build time) follows it
+-- automatically on every refresh.
+function Shared.BuildFlaggedItemsSection(panel, anchorTo, opts)
+    local PREFIX = ("|cff33ff99%s:|r "):format(opts.displayName)
+    local ERR = ("|cffff4444%s:|r "):format(opts.displayName)
+
+    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -28)
+    label:SetText("Flagged items (this profile):")
+
+    local addBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    addBox:SetSize(220, 24)
+    addBox:SetAutoFocus(false)
+    addBox:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -12)
+    EnsureChatEditInsertLinkHook()
+    table.insert(insertableEditBoxes, addBox)
+
+    local addButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    addButton:SetSize(70, 24)
+    addButton:SetText("Add")
+    addButton:SetPoint("LEFT", addBox, "RIGHT", 8, 0)
+
+    local addHelp = Shared.AddHelpText(panel, addBox,
+        "Shift-click an item (or paste its link) into this box, or type its item ID, then click Add. Removing an item here only un-flags it - it doesn't destroy or move the item itself.",
+        nil)
+
+    local listAnchor = CreateFrame("Frame", nil, panel)
+    listAnchor:SetSize(1, 1)
+    listAnchor:SetPoint("TOPLEFT", addHelp, "BOTTOMLEFT", 0, -10)
+
+    local emptyText = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    emptyText:SetPoint("TOPLEFT", listAnchor, "BOTTOMLEFT", 0, 0)
+    emptyText:SetText("  (none flagged)")
+
+    local footerAnchor = CreateFrame("Frame", nil, panel)
+    footerAnchor:SetSize(1, 1)
+
+    local rows = {}
+    local pendingItemIDs = {}
+    local Refresh
+
+    local itemInfoWatcher = CreateFrame("Frame")
+    itemInfoWatcher:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+    itemInfoWatcher:SetScript("OnEvent", function(self, event, itemID)
+        if pendingItemIDs[itemID] then
+            pendingItemIDs[itemID] = nil
+            if Refresh then Refresh() end
+        end
+    end)
+
+    local function GetRow(i)
+        local row = rows[i]
+        if row then return row end
+        row = {}
+        row.frame = CreateFrame("Frame", nil, panel)
+        row.frame:SetSize(540, 20)
+        row.icon = row.frame:CreateTexture(nil, "ARTWORK")
+        row.icon:SetSize(16, 16)
+        row.icon:SetPoint("LEFT", row.frame, "LEFT", 0, 0)
+        row.text = row.frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+        row.text:SetJustifyH("LEFT")
+        row.text:SetWidth(420)
+        row.removeButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+        row.removeButton:SetSize(22, 20)
+        row.removeButton:SetText("x")
+        row.removeButton:SetPoint("LEFT", row.frame, "RIGHT", 4, 0)
+        row.frame:EnableMouse(true)
+        row.frame:SetScript("OnEnter", function(self)
+            if row.link then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetHyperlink(row.link)
+                GameTooltip:Show()
+            end
+        end)
+        row.frame:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        rows[i] = row
+        return row
+    end
+
+    Refresh = function()
+        local flagged = opts.getFlagged()
+        local itemIDs = {}
+        for itemID in pairs(flagged) do table.insert(itemIDs, itemID) end
+        table.sort(itemIDs)
+
+        local prevAnchor = listAnchor
+        for i, itemID in ipairs(itemIDs) do
+            local row = GetRow(i)
+            row.frame:ClearAllPoints()
+            row.frame:SetPoint("TOPLEFT", prevAnchor, "BOTTOMLEFT", 0, -4)
+            row.frame:Show()
+
+            local name, link, _, _, _, _, _, _, _, icon = GetItemDisplay(itemID)
+            row.link = link
+            if name then
+                row.icon:SetTexture(icon)
+                row.text:SetText(link)
+            else
+                row.icon:SetTexture(134400) -- INV_Misc_QuestionMark
+                row.text:SetText(("Item #%d (loading...)"):format(itemID))
+                pendingItemIDs[itemID] = true
+            end
+
+            row.removeButton:SetScript("OnClick", function()
+                opts.setFlag(itemID, false)
+                if opts.afterChange then opts.afterChange() end
+                Refresh()
+            end)
+
+            prevAnchor = row.frame
+        end
+
+        for i = #itemIDs + 1, #rows do
+            rows[i].frame:Hide()
+        end
+
+        footerAnchor:ClearAllPoints()
+        if #itemIDs == 0 then
+            emptyText:Show()
+            footerAnchor:SetPoint("TOPLEFT", emptyText, "BOTTOMLEFT", 0, -8)
+        else
+            emptyText:Hide()
+            footerAnchor:SetPoint("TOPLEFT", prevAnchor, "BOTTOMLEFT", 0, -8)
+        end
+    end
+
+    local function AddFromBox()
+        local text = addBox:GetText()
+        local itemID = Shared.GetItemIDFromInput(text)
+        if not itemID then
+            print(ERR .. "Couldn't identify that item - shift-click it into this box, paste its link, or type its item ID.")
+            return
+        end
+        opts.setFlag(itemID, true)
+        addBox:SetText("")
+        addBox:ClearFocus()
+        if opts.afterChange then opts.afterChange() end
+        Refresh()
+    end
+    addButton:SetScript("OnClick", AddFromBox)
+    addBox:HookScript("OnEnterPressed", AddFromBox)
+
+    Refresh()
+    return footerAnchor, Refresh
 end

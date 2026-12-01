@@ -84,17 +84,29 @@ at any mailbox, attach all of them to outgoing mail in one click and send
 them off to whichever alt you use as a bank or auction character.
 
 - Hover any item and press a key (default `HOME`) to flag or unflag it for
-  mailing. Works anywhere, not just at a mailbox. Flags are per-character,
-  stored by item ID (not bag slot), so they survive inventory shuffling and
-  cover anything you pick up later too - and they persist across sessions
-  until you unflag them.
+  mailing. Works anywhere, not just at a mailbox. Flags are stored by item
+  ID (not bag slot), so they survive inventory shuffling and cover
+  anything you pick up later too. **Flags belong to the profile, not the
+  character** - every character on that profile sees and shares the exact
+  same flagged list, and it's never auto-wiped by a reload or an update.
+- **An item can be flagged for mail or for vendoring, never both at once -
+  whichever you flag it for most recently wins**, automatically clearing
+  the other. Flagging something for mail while it's already flagged to
+  vendor (or vice versa) just moves it over, no need to unflag it first.
 - Flagged items get a small gold dot in the bottom-right corner of their bag
   slot (best-effort - works on Blizzard's default bag buttons and any bag
   addon that still reuses Blizzard's button code/mixins) plus a gold
   "Flagged for Mail" tooltip line, which works regardless of bag addon
   since there's no way to hook a fully custom bag UI's icon drawing. AH
   QuickVendor's flag (below) uses a different corner and color, so an item
-  flagged for both shows both dots at once without overlapping.
+  flagged for both shows both dots at once without overlapping - though
+  since flagging is now exclusive, you'll only ever see one in practice.
+- **Flagged Items list** in the Options panel: every item currently
+  flagged for this profile, shown with its icon and name (not just a bare
+  item ID), each with its own Remove button. Add an item without it being
+  in your bags - shift-click it into the box (or paste its link, or type
+  its item ID) and click Add. **Clear All Flags** now asks for
+  confirmation first, since it affects every character on the profile.
 - Opening the Send Mail tab at a mailbox shows a small "AH QuickMail" panel
   next to it with a live flagged-item count and a **Fill Mail** button, which
   attaches flagged items to the message - one stack per attachment slot,
@@ -123,7 +135,7 @@ them off to whichever alt you use as a bank or auction character.
 ### Commands
 
 - `/qm fill` - same as the Fill Mail button (must be at the Send Mail tab).
-- `/qm clear` - clear all mail flags on this character.
+- `/qm clear` - clear all mail flags for the current profile (no confirmation - use the Options panel's Clear All Flags button for that).
 - `/qm flagged` - print how many items are currently flagged (and their item IDs).
 - `/qm debug` - print which bags get scanned and exactly what Fill Mail finds right now.
 - `/qm profile` or `/qm profile list` - show the current profile, all profiles, the default, and every character's assignment.
@@ -142,14 +154,25 @@ decided isn't worth mailing or auctioning - then sell them all to a vendor
 automatically the moment you open one, or on demand.
 
 - Hover any item and press a key (default `DELETE`) to flag or unflag it for
-  vendoring. Works anywhere, not just at a vendor. Flags are per-character,
-  stored by item ID (not bag slot), same as AH QuickMail's flags, and
-  persist across sessions until you unflag them.
+  vendoring. Works anywhere, not just at a vendor. Flags are stored by item
+  ID (not bag slot), same as AH QuickMail's flags. **Flags belong to the
+  profile, not the character** - every character on that profile sees and
+  shares the exact same flagged list, and it's never auto-wiped by a
+  reload or an update.
+- **An item can be flagged for mail or for vendoring, never both at once -
+  whichever you flag it for most recently wins**, automatically clearing
+  the other (see AH QuickMail above).
 - Flagged items get a small red dot in the bottom-left corner of their bag
   slot (same best-effort/compatibility caveats as AH QuickMail's gold dot)
   plus an orange-red "Flagged to Vendor" tooltip line - a different corner
   and color from AH QuickMail's flag, so it's visually obvious which flag
-  (or both) applies to an item at a glance.
+  applies to an item at a glance.
+- **Flagged Items list** in the Options panel: every item currently
+  flagged for this profile, shown with its icon and name (not just a bare
+  item ID), each with its own Remove button. Add an item without it being
+  in your bags - shift-click it into the box (or paste its link, or type
+  its item ID) and click Add. **Clear All Flags** now asks for
+  confirmation first, since it affects every character on the profile.
 - **Auto-sell**: on by default. The instant you open any vendor, every
   flagged item sells automatically - no extra click needed. Turn it off in
   the Options panel (or `/qv autosell off`) if you'd rather trigger selling
@@ -167,7 +190,7 @@ automatically the moment you open one, or on demand.
 ### Commands
 
 - `/qv sell` - same as the Sell Flagged Items button (must be at a vendor).
-- `/qv clear` - clear all vendor flags on this character.
+- `/qv clear` - clear all vendor flags for the current profile (no confirmation - use the Options panel's Clear All Flags button for that).
 - `/qv flagged` - print how many items are currently flagged (and their item IDs).
 - `/qv debug` - print which bags get scanned and exactly what Sell Flagged finds right now.
 - `/qv autosell on|off` - turn auto-sell-on-vendor-open on or off.
