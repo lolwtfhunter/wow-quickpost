@@ -831,8 +831,12 @@ end
 -- since the same profile is now selected in all three.
 
 local function BuildOptionsPanel()
-    local panel = CreateFrame("Frame")
-    panel.name = "AH QuickPost"
+    local outerPanel = CreateFrame("Frame")
+    outerPanel.name = "AH QuickPost"
+    -- Everything below parents to `panel`, which this shadows to mean the
+    -- scrollable content frame, not outerPanel itself - see
+    -- AHQuickShared.CreateScrollableContent's comment for why.
+    local panel, SetContentHeight = AHQuickShared.CreateScrollableContent(outerPanel)
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 16, -16)
@@ -976,20 +980,24 @@ local function BuildOptionsPanel()
         RefreshBoE()
         RefreshReagent()
     end
-    panel:SetScript("OnShow", RefreshAll)
+    outerPanel:SetScript("OnShow", RefreshAll)
     RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile
 
+    -- No dynamic content here (no flagged-items list in this panel) - a
+    -- generous static height is enough; see CreateScrollableContent.
+    SetContentHeight(900)
+
     if Settings and Settings.RegisterCanvasLayoutCategory then
-        local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
-        category.ID = panel.name
+        local category = Settings.RegisterCanvasLayoutCategory(outerPanel, outerPanel.name)
+        category.ID = outerPanel.name
         Settings.RegisterAddOnCategory(category)
         AHQuickPost_OptionsCategory = category
     elseif InterfaceOptions_AddCategory then
-        InterfaceOptions_AddCategory(panel)
-        AHQuickPost_OptionsPanel = panel
+        InterfaceOptions_AddCategory(outerPanel)
+        AHQuickPost_OptionsPanel = outerPanel
     end
 
-    return panel
+    return outerPanel
 end
 
 local optionsPanel = BuildOptionsPanel()

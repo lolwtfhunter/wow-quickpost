@@ -288,6 +288,64 @@ added defensive/self-healing measures instead of a single targeted fix:
   active profile, all profiles) plus the raw SavedVariables files (same
   two paths above) are the fastest way to diagnose it for real, instead
   of reasoning about load order in the abstract.
+- Root cause of the original "Main is gone" report (confirmed via
+  screenshot, not just inferred): `/qp profile repair` showed `Character
+  key: Gibraltar-?`, `Active profile: Default`, `All profiles: Default` -
+  this character's session had a completely empty `AHQuickProfilesDB` in
+  memory (only the hardcoded "Default" entry), despite the real "Main"
+  data being intact on disk the whole time. `/qp profile switch Main`
+  recreated "Main" live and pulled the legacy settings/flags back in via
+  the normal `EnsureProfile` migration path, fixing it without a relog.
+  **Never fully confirmed *why* that session's `AHQuickProfilesDB` loaded
+  empty** - most likely this specific character's UI session had simply
+  been running since before "Main"/shared profiles existed and was never
+  actually reloaded, rather than a code bug (the self-heal/repair tooling
+  above was added as a hedge regardless, and is cheap to keep).
+
+## Options panel content must be wrapped in a real scroll frame
+
+This client's Options window (the in-world "Game"/"AddOns" tabbed one,
+opened via Escape or the minimap, not just the character-select one) does
+**not** auto-scroll a Settings canvas category's content the way some
+other clients'/versions' Settings systems do - a panel taller than the
+visible window just overflows past the window and over the rest of the
+screen instead of scrolling. Confirmed via screenshot: our Flagged Items
+list (20 rows) spilled out over the game world and overlapped the
+window's own Close button, while Attune's panel (same Options window)
+showed a proper scrollbar - Attune implements its own scroll frame rather
+than relying on any auto-scroll.
+
+Fixed by wrapping every panel's content in a real scroll frame:
+- `AHQuickShared.CreateScrollableContent(outerPanel)` creates a
+  `UIPanelScrollFrameTemplate` scroll frame + scroll-child content frame
+  inside `outerPanel`, and returns `(content, SetContentHeight)`.
+- Each file's `BuildOptionsPanel` creates the real registered frame as
+  `local outerPanel = CreateFrame("Frame")`, then does `local panel,
+  SetContentHeight = AHQuickShared.CreateScrollableContent(outerPanel)` -
+  this *shadows* the `panel` name to mean the scrollable content frame,
+  so the entire rest of the function (which already parents everything to
+  `panel`) needed zero other changes. Only the tail of the function -
+  the `Settings.RegisterCanvasLayoutCategory`/`RegisterCanvasLayoutSubcategory`/
+  `InterfaceOptions_AddCategory` calls, `outerPanel.name`/`.parent`, and
+  `return` - needed switching from `panel` to `outerPanel`, since those
+  specifically need the frame Settings actually shows/hides and sizes to
+  the category pane, not the (always-sized-by-us) scroll child.
+- **`OnShow` must attach to `outerPanel`, not `panel`/content** - this was
+  a bug caught and fixed in the same pass. The Settings system calls
+  `:Show()`/`:Hide()` on the exact frame it was given at registration
+  (`outerPanel`); a descendant two levels down (`content`, inside the
+  scroll frame) never gets its own OnShow fired just because an ancestor
+  became visible, so `RefreshAll` would silently never run if left on
+  `panel`.
+- A plain `Frame` doesn't auto-size to its children, so `content`'s height
+  has to be set by hand via `SetContentHeight(...)`, generously - AH
+  QuickPost uses a static estimate (no dynamically-sized content); AH
+  QuickMail/QuickVendor recompute it (`BASE_CONTENT_HEIGHT +
+  CountFlagged() * FLAGGED_LIST_ROW_HEIGHT`) every time the flagged list's
+  item count changes, since that's the one part of those two panels whose
+  size varies. These constants are estimates, not measured - if a panel's
+  content still looks clipped or has excessive empty scroll space, bump
+  the relevant constant rather than re-deriving it from first principles.
 
 ## Known UI/compatibility limits
 

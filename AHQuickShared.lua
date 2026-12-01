@@ -304,6 +304,47 @@ end
 -- "AH QuickPost"); settingsDescription is one sentence describing what
 -- this module's own settings (not covered here) belong to the profile.
 -- ---------------------------------------------------------------------------
+
+-- Wraps a Settings-category panel's content in a real scroll frame, the
+-- same pattern other addons on this client use (e.g. Attune, which shows
+-- a proper scrollbar) - this client's Options window does NOT auto-scroll
+-- a canvas category's content the way retail's newer Settings system
+-- does elsewhere, so a panel taller than the visible window (ours, once
+-- the Flagged Items list has more than a few entries) just overflows past
+-- the window and over the rest of the screen instead of scrolling.
+--
+-- Call this once near the top of BuildOptionsPanel, right after creating
+-- the outer frame, then parent every control to the returned `content`
+-- frame instead of the outer one - everything already does, by
+-- convention, since the existing code just calls the local variable
+-- `panel`; the usual pattern is to rename the outer frame to
+-- `outerPanel` and let `local panel = Shared.CreateScrollableContent(outerPanel)`
+-- shadow it, so the rest of the function needs no other changes. Only the
+-- final Settings/InterfaceOptions registration block (and the function's
+-- `return`) needs to use `outerPanel` instead.
+--
+-- Returns `content` (parent new controls to this) and `SetContentHeight`
+-- (call with the content's current total height - a plain Frame doesn't
+-- auto-size to its children, so this must be kept up to date, at least
+-- generously, whenever content that can grow - like the Flagged Items
+-- list - changes).
+function Shared.CreateScrollableContent(outerPanel)
+    local scrollFrame = CreateFrame("ScrollFrame", nil, outerPanel, "UIPanelScrollFrameTemplate")
+    scrollFrame:SetPoint("TOPLEFT", outerPanel, "TOPLEFT", 0, -4)
+    scrollFrame:SetPoint("BOTTOMRIGHT", outerPanel, "BOTTOMRIGHT", -28, 4)
+
+    local content = CreateFrame("Frame", nil, scrollFrame)
+    content:SetWidth(560)
+    content:SetHeight(1)
+    scrollFrame:SetScrollChild(content)
+
+    local function SetContentHeight(height)
+        content:SetHeight(math.max(height, 1))
+    end
+
+    return content, SetContentHeight
+end
+
 function Shared.BuildProfileSection(panel, anchorTo, dropdownName, popupPrefix, displayName, settingsDescription)
     local PREFIX = ("|cff33ff99%s:|r "):format(displayName)
     local ERR = ("|cffff4444%s:|r "):format(displayName)

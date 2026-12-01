@@ -493,12 +493,16 @@ local AddHelpText = AHQuickShared.AddHelpText
 local AddSeparator = AHQuickShared.AddSeparator
 
 local function BuildOptionsPanel()
-    local panel = CreateFrame("Frame")
+    local outerPanel = CreateFrame("Frame")
     -- Shows as a sub-entry under the "AH QuickPost" addon category (see the
     -- registration block below) rather than its own separate addon in the
     -- Options list - this is purely a UI grouping choice, not a code
     -- dependency: AHQuickMail still never calls into AHQuickPost.lua.
-    panel.name = "Mail"
+    outerPanel.name = "Mail"
+    -- Everything below parents to `panel`, which this shadows to mean the
+    -- scrollable content frame, not outerPanel itself - see
+    -- AHQuickShared.CreateScrollableContent's comment for why.
+    local panel, SetContentHeight = AHQuickShared.CreateScrollableContent(outerPanel)
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 16, -16)
@@ -681,6 +685,15 @@ local function BuildOptionsPanel()
     flaggedHelp:SetJustifyH("LEFT")
     flaggedHelp:SetText("Flags belong to this profile, not any one character - every character on it shares the exact same flagged list, which persists across sessions and reloads/updates until you (or Clear All Flags) remove something.")
 
+    -- A plain Frame doesn't auto-size to its children, so the scrollable
+    -- content's height has to be kept up to date by hand, generously -
+    -- the flagged list is the only part of this panel whose size varies.
+    local FLAGGED_LIST_ROW_HEIGHT = 26
+    local BASE_CONTENT_HEIGHT = 760
+    local function UpdateContentHeight()
+        SetContentHeight(BASE_CONTENT_HEIGHT + CountFlagged() * FLAGGED_LIST_ROW_HEIGHT)
+    end
+
     local flaggedListBottom
     flaggedListBottom, RefreshFlaggedList = AHQuickShared.BuildFlaggedItemsSection(panel, flaggedHelp, {
         displayName = "AH QuickMail",
@@ -690,6 +703,7 @@ local function BuildOptionsPanel()
             ForceContainerRefresh()
             flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
             if AHQuickMail_RefreshPanel then AHQuickMail_RefreshPanel() end
+            UpdateContentHeight()
         end,
     })
 
@@ -718,32 +732,34 @@ local function BuildOptionsPanel()
         recipientBox:SetText(db.recipient or "")
         flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
         RefreshFlaggedList()
+        UpdateContentHeight()
     end
-    panel:SetScript("OnShow", RefreshAll)
+    outerPanel:SetScript("OnShow", RefreshAll)
     RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile
+    UpdateContentHeight()
 
     if Settings and Settings.RegisterCanvasLayoutSubcategory and AHQuickPost_OptionsCategory then
         -- Nested under AH QuickPost's own category, set up by
         -- AHQuickPost.lua (which loads first per the .toc file order). Only
         -- reads that global for UI placement - no functional coupling.
-        local subcategory = Settings.RegisterCanvasLayoutSubcategory(AHQuickPost_OptionsCategory, panel, panel.name)
-        subcategory.ID = panel.name
+        local subcategory = Settings.RegisterCanvasLayoutSubcategory(AHQuickPost_OptionsCategory, outerPanel, outerPanel.name)
+        subcategory.ID = outerPanel.name
         AHQuickMail_OptionsCategory = subcategory
     elseif Settings and Settings.RegisterCanvasLayoutCategory then
         -- Fallback if AH QuickPost's category wasn't found (e.g. load order
         -- changed) - register our own top-level category rather than
         -- losing the options panel entirely.
-        local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
-        category.ID = panel.name
+        local category = Settings.RegisterCanvasLayoutCategory(outerPanel, outerPanel.name)
+        category.ID = outerPanel.name
         Settings.RegisterAddOnCategory(category)
         AHQuickMail_OptionsCategory = category
     elseif InterfaceOptions_AddCategory then
-        panel.parent = "AH QuickPost"
-        InterfaceOptions_AddCategory(panel)
-        AHQuickMail_OptionsPanel = panel
+        outerPanel.parent = "AH QuickPost"
+        InterfaceOptions_AddCategory(outerPanel)
+        AHQuickMail_OptionsPanel = outerPanel
     end
 
-    return panel
+    return outerPanel
 end
 
 BuildOptionsPanel()
