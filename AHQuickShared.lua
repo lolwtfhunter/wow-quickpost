@@ -21,14 +21,39 @@ db.knownChars = db.knownChars or {}
 AHQuickShared = AHQuickShared or {}
 local Shared = AHQuickShared
 
+-- GetRealmName() has been observed returning an empty string (not nil) on
+-- this server - "or" doesn't catch that ("" is truthy in Lua), which
+-- produced a malformed key like "Gibraltar-" with nothing after the dash.
+-- Guard against both nil and "" explicitly for name and realm alike.
+local function NonEmpty(value, fallback)
+    if value and value ~= "" then return value end
+    return fallback
+end
+
 function Shared.CharKey(name, realm)
-    name = name or UnitName("player") or "?"
-    realm = realm or GetRealmName() or "?"
+    name = NonEmpty(name, NonEmpty(UnitName("player"), "?"))
+    realm = NonEmpty(realm, NonEmpty(GetRealmName(), "?"))
     return name .. "-" .. realm
 end
 
 Shared.myCharKey = Shared.CharKey()
 db.knownChars[Shared.myCharKey] = true
+
+-- One-time migration for the CharKey fix just above: this character may
+-- already have data filed under the old malformed key (an empty realm
+-- name produced "Name-" with nothing after the dash). Move it to the
+-- corrected key so fixing CharKey doesn't itself look like another reset.
+do
+    local playerName = NonEmpty(UnitName("player"), "?")
+    local oldStyleKey = playerName .. "-" .. (GetRealmName() or "?") -- replicates the pre-fix bug exactly, including the "" case
+    if oldStyleKey ~= Shared.myCharKey then
+        if db.charProfile[oldStyleKey] and not db.charProfile[Shared.myCharKey] then
+            db.charProfile[Shared.myCharKey] = db.charProfile[oldStyleKey]
+        end
+        db.charProfile[oldStyleKey] = nil
+        db.knownChars[oldStyleKey] = nil
+    end
+end
 
 -- One-time migration from before this shared file existed, when each of
 -- the three feature files tracked its own independent profile registry
@@ -110,6 +135,36 @@ function Shared.SwitchProfile(name)
     db.charProfile[Shared.myCharKey] = name
     Notify("switch", name)
 end
+
+-- Prints exactly what this character's profile bookkeeping currently
+-- looks like, and re-triggers a "switch" to the already-active profile -
+-- which every feature file's OnProfileChanged listener responds to by
+-- re-running its own EnsureProfile (idempotent - just fills in anything
+-- missing, never destroys existing settings/flags) and refreshing its
+-- panel. Exposed as `/qp`/`/qm`/`/qv profile repair` as a manual recovery
+-- lever for whenever something looks out of sync and a relog alone
+-- doesn't fix it - also run once automatically at PLAYER_LOGIN below,
+-- since this client has shown addon-load-order quirks before and this
+-- pass is always safe to repeat.
+function Shared.RepairProfiles()
+    local active = Shared.GetActiveProfileName()
+    print(("|cff33ff99AH Addon:|r Character key: %s"):format(Shared.myCharKey))
+    print(("|cff33ff99AH Addon:|r Active profile: %s (default: %s)"):format(tostring(active), tostring(db.defaultProfile)))
+    print(("|cff33ff99AH Addon:|r All profiles: %s"):format(table.concat(Shared.GetProfileNames(), ", ")))
+    Shared.SwitchProfile(active)
+    print("|cff33ff99AH Addon:|r Re-applied this profile's settings and flags for AH QuickPost, QuickMail, and QuickVendor.")
+end
+
+-- Automatic, silent version of the above at PLAYER_LOGIN - a guaranteed-
+-- everything-is-loaded point, well after every file's own top-level code
+-- (including the one-time migrations above) has already run. Harmless if
+-- everything was already fine; self-heals if an earlier pass ran before
+-- some other SavedVariable was actually available this session.
+local repairFrame = CreateFrame("Frame")
+repairFrame:RegisterEvent("PLAYER_LOGIN")
+repairFrame:SetScript("OnEvent", function()
+    Shared.SwitchProfile(Shared.GetActiveProfileName())
+end)
 
 function Shared.RenameProfile(oldName, newName)
     if not db.profileNames[oldName] then

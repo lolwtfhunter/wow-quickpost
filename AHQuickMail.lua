@@ -830,8 +830,10 @@ SlashCmdList["AHQUICKMAIL"] = function(msg)
                 print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, profileName,
                     charKey == AHQuickShared.myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
             end
+        elseif sub == "repair" then
+            AHQuickShared.RepairProfiles()
         else
-            print(ERR .. "Usage: /qm profile [list | switch <name> | delete | default | assign <char[-realm]> <profile>]")
+            print(ERR .. "Usage: /qm profile [list | switch <name> | delete | default | assign <char[-realm]> <profile> | repair]")
         end
 
     elseif cmd == "options" or cmd == "config" then

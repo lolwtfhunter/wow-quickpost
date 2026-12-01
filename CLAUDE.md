@@ -244,6 +244,51 @@ would silently overwrite one of these on first login for a new module.
   immediately with no prompt (a deliberate CLI-style exception, not an
   oversight) - only the GUI button prompts.
 
+## "My profile/flagged items are gone" incident (2026-11-30) - CharKey bug + repair mechanism
+
+User reported profile and flagged items missing after a reload, shortly
+after the per-profile-flagged-storage update shipped. Investigated by
+reading the live SavedVariables files directly off disk (`WTF\Account\
+<account>\SavedVariables\AHQuickPost.lua` for the account-wide DBs,
+`WTF\Account\<account>\<realm-id>\<Character>\SavedVariables\
+AHQuickPost.lua` for the per-character legacy flag tables) rather than
+guessing - **confirmed nothing was actually deleted**: the old per-
+character flagged tables and the account-wide profile assignment
+(`AHQuickProfilesDB.charProfile`) were both still present and correct.
+
+Found one concrete, confirmed bug while digging: `GetRealmName()` returns
+an **empty string** (not `nil`) on this server, at least sometimes - the
+old `CharKey` was `name .. "-" .. (realm or "?")`, and `"" or "?"` stays
+`""` in Lua (empty string is truthy), producing a malformed key like
+`"Gibraltar-"` with nothing after the dash, visible directly in the saved
+file. Fixed in `AHQuickShared.lua`'s `CharKey`/`NonEmpty` to treat `""`
+the same as `nil`, with a one-time migration moving any data already
+filed under the old malformed key to the corrected one (so the fix itself
+doesn't look like another data loss).
+
+**Never fully confirmed the exact mechanism of the reported data-loss
+symptom itself** - the user declined to share live diagnostics (slash
+command output, Options panel state) needed to pin it down further, and
+no Lua error was visible (though they have Swatter installed, which
+swallows the default red-error popup and could hide one). Given that,
+added defensive/self-healing measures instead of a single targeted fix:
+- `Shared.RepairProfiles()` (exposed as `/qp`/`/qm`/`/qv profile repair`)
+  prints the character key, active/default profile, and all profile
+  names, then re-triggers `SwitchProfile` to the already-active profile -
+  which every feature's `OnProfileChanged` listener responds to by
+  re-running its own `EnsureProfile` (idempotent - fills in anything
+  missing, never destroys existing data) and refreshing its panel.
+- The same re-trigger now also runs **automatically and silently** once
+  at `PLAYER_LOGIN` in `AHQuickShared.lua` - a guaranteed-everything-
+  loaded point, later than any file's own top-level code - as a cheap,
+  harmless-if-unneeded safety net against any remaining load-order
+  fragility on this client (which has shown such quirks before - see the
+  SavedVariables-needs-a-relog note above).
+- If this recurs, `/qp profile repair`'s printed output (character key,
+  active profile, all profiles) plus the raw SavedVariables files (same
+  two paths above) are the fastest way to diagnose it for real, instead
+  of reasoning about load order in the abstract.
+
 ## Known UI/compatibility limits
 
 - The bag-slot flag overlays (a small gold dot for AH QuickMail, bottom-

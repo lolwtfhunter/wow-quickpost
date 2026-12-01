@@ -73,6 +73,7 @@ itself otherwise.
 - `/qp profile delete` - delete the current profile (refuses if it's the only one).
 - `/qp profile default` - mark the current profile as the default for brand-new characters.
 - `/qp profile assign <CharName[-Realm]> <ProfileName>` - put any character (even one not logged in) onto a profile.
+- `/qp profile repair` - print profile diagnostics and force every feature to re-sync its settings/flags for the active profile (safe to run anytime; useful if something looks out of sync).
 - `/qp options` - open the Options panel.
 
 `/ahqp` and `/quickpost` also work as aliases for `/qp`.
@@ -143,6 +144,7 @@ them off to whichever alt you use as a bank or auction character.
 - `/qm profile delete` - delete the current profile (refuses if it's the only one).
 - `/qm profile default` - mark the current profile as the default for brand-new characters.
 - `/qm profile assign <CharName[-Realm]> <ProfileName>` - put any character (even one not logged in) onto a profile.
+- `/qm profile repair` - same diagnostics/re-sync as `/qp profile repair` (shared across all three features either way).
 - `/qm options` - open the Options panel.
 
 `/ahqm` also works as an alias for `/qm`.
@@ -199,6 +201,7 @@ automatically the moment you open one, or on demand.
 - `/qv profile delete` - delete the current profile (refuses if it's the only one).
 - `/qv profile default` - mark the current profile as the default for brand-new characters.
 - `/qv profile assign <CharName[-Realm]> <ProfileName>` - put any character (even one not logged in) onto a profile.
+- `/qv profile repair` - same diagnostics/re-sync as `/qp profile repair` (shared across all three features either way).
 - `/qv options` - open the Options panel.
 
 `/ahqv` also works as an alias for `/qv`.
