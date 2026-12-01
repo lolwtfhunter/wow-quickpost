@@ -11,12 +11,7 @@
 -- call into AHQuickShared at their own top level.
 
 AHQuickProfilesDB = AHQuickProfilesDB or {}
-local db = AHQuickProfilesDB
-db.profileNames = db.profileNames or {}
-db.profileNames["Default"] = true
-db.charProfile = db.charProfile or {}
-db.defaultProfile = db.defaultProfile or "Default"
-db.knownChars = db.knownChars or {}
+local db -- set (and re-settable) by InitializeOrRepair below
 
 AHQuickShared = AHQuickShared or {}
 local Shared = AHQuickShared
@@ -36,14 +31,44 @@ function Shared.CharKey(name, realm)
     return name .. "-" .. realm
 end
 
-Shared.myCharKey = Shared.CharKey()
-db.knownChars[Shared.myCharKey] = true
+-- One-time migration from before this shared file existed, when each of
+-- the three feature files tracked its own independent profile registry
+-- and per-character assignment: fold every profile name any of them
+-- already had into the shared registry, so an old profile isn't orphaned
+-- just because it was never used through this shared system.
+local function CollectLegacyNames(legacyDB)
+    if legacyDB and legacyDB.profiles then
+        for name in pairs(legacyDB.profiles) do
+            db.profileNames[name] = true
+        end
+    end
+end
 
--- One-time migration for the CharKey fix just above: this character may
--- already have data filed under the old malformed key (an empty realm
--- name produced "Name-" with nothing after the dash). Move it to the
--- corrected key so fixing CharKey doesn't itself look like another reset.
-do
+-- Sets up (or re-derives) this character's active profile and the shared
+-- registry from whatever is currently available. Always re-fetches the
+-- live `AHQuickProfilesDB` global rather than trusting a reference
+-- grabbed earlier, and is otherwise idempotent/safe to call more than
+-- once - this client has shown that data available at a file's very
+-- first top-level execution (during a cold full login) isn't always the
+-- same as what's available moments later, so this gets called again,
+-- later, at PLAYER_ENTERING_WORLD below, specifically to correct for
+-- that if the first pass guessed wrong.
+local function InitializeOrRepair()
+    db = AHQuickProfilesDB
+    db.profileNames = db.profileNames or {}
+    db.profileNames["Default"] = true
+    db.charProfile = db.charProfile or {}
+    db.defaultProfile = db.defaultProfile or "Default"
+    db.knownChars = db.knownChars or {}
+
+    Shared.myCharKey = Shared.CharKey()
+    db.knownChars[Shared.myCharKey] = true
+
+    -- One-time migration for the CharKey fix above: this character may
+    -- already have data filed under the old malformed key (an empty
+    -- realm name produced "Name-" with nothing after the dash). Move it
+    -- to the corrected key so fixing CharKey doesn't itself look like
+    -- another reset.
     local playerName = NonEmpty(UnitName("player"), "?")
     local oldStyleKey = playerName .. "-" .. (GetRealmName() or "?") -- replicates the pre-fix bug exactly, including the "" case
     if oldStyleKey ~= Shared.myCharKey then
@@ -53,42 +78,24 @@ do
         db.charProfile[oldStyleKey] = nil
         db.knownChars[oldStyleKey] = nil
     end
-end
 
--- One-time migration from before this shared file existed, when each of
--- the three feature files tracked its own independent profile registry
--- and per-character assignment:
--- 1. Fold every profile name any of them already had into the shared
---    registry, so an old profile isn't orphaned just because it was never
---    used through this shared system.
--- 2. Seed this character's shared assignment from whichever module
---    already had one recorded, preferring AH QuickPost's, so an existing
---    setup doesn't quietly reset to "Default".
--- Reading AHQuickPostDB/AHQuickMailDB/AHQuickVendorDB here is safe even
--- though this file loads first - the whole addon's SavedVariables are
--- injected as globals before any of its files execute, regardless of
--- file order within the addon.
-local function CollectLegacyNames(legacyDB)
-    if legacyDB and legacyDB.profiles then
-        for name in pairs(legacyDB.profiles) do
-            db.profileNames[name] = true
-        end
+    CollectLegacyNames(AHQuickPostDB)
+    CollectLegacyNames(AHQuickMailDB)
+    CollectLegacyNames(AHQuickVendorDB)
+
+    if not db.charProfile[Shared.myCharKey] then
+        local legacy = (AHQuickPostDB and AHQuickPostDB.charProfile and AHQuickPostDB.charProfile[Shared.myCharKey])
+            or (AHQuickMailDB and AHQuickMailDB.charProfile and AHQuickMailDB.charProfile[Shared.myCharKey])
+            or (AHQuickVendorDB and AHQuickVendorDB.charProfile and AHQuickVendorDB.charProfile[Shared.myCharKey])
+        db.charProfile[Shared.myCharKey] = legacy or db.defaultProfile
+        db.profileNames[db.charProfile[Shared.myCharKey]] = true
+    end
+    if not db.profileNames[db.charProfile[Shared.myCharKey]] then
+        db.charProfile[Shared.myCharKey] = db.defaultProfile
     end
 end
-CollectLegacyNames(AHQuickPostDB)
-CollectLegacyNames(AHQuickMailDB)
-CollectLegacyNames(AHQuickVendorDB)
 
-if not db.charProfile[Shared.myCharKey] then
-    local legacy = (AHQuickPostDB and AHQuickPostDB.charProfile and AHQuickPostDB.charProfile[Shared.myCharKey])
-        or (AHQuickMailDB and AHQuickMailDB.charProfile and AHQuickMailDB.charProfile[Shared.myCharKey])
-        or (AHQuickVendorDB and AHQuickVendorDB.charProfile and AHQuickVendorDB.charProfile[Shared.myCharKey])
-    db.charProfile[Shared.myCharKey] = legacy or db.defaultProfile
-    db.profileNames[db.charProfile[Shared.myCharKey]] = true
-end
-if not db.profileNames[db.charProfile[Shared.myCharKey]] then
-    db.charProfile[Shared.myCharKey] = db.defaultProfile
-end
+InitializeOrRepair()
 
 function Shared.GetActiveProfileName()
     return db.charProfile[Shared.myCharKey]
@@ -136,17 +143,21 @@ function Shared.SwitchProfile(name)
     Notify("switch", name)
 end
 
--- Prints exactly what this character's profile bookkeeping currently
--- looks like, and re-triggers a "switch" to the already-active profile -
--- which every feature file's OnProfileChanged listener responds to by
--- re-running its own EnsureProfile (idempotent - just fills in anything
--- missing, never destroys existing settings/flags) and refreshing its
--- panel. Exposed as `/qp`/`/qm`/`/qv profile repair` as a manual recovery
--- lever for whenever something looks out of sync and a relog alone
--- doesn't fix it - also run once automatically at PLAYER_LOGIN below,
--- since this client has shown addon-load-order quirks before and this
--- pass is always safe to repeat.
+-- Fully re-derives the active profile (re-running InitializeOrRepair,
+-- which re-fetches the live AHQuickProfilesDB global and redoes both
+-- migrations) and prints exactly what this character's profile
+-- bookkeeping looks like afterward, then re-triggers a "switch" to
+-- whatever that turns out to be - which every feature file's
+-- OnProfileChanged listener responds to by re-running its own
+-- EnsureProfile (idempotent - just fills in anything missing, never
+-- destroys existing settings/flags) and refreshing its panel. Exposed as
+-- `/qp`/`/qm`/`/qv profile repair` as a manual recovery lever - also run
+-- once automatically at PLAYER_ENTERING_WORLD below, since this client
+-- has shown that data available at this file's very first execution
+-- (during a cold full login) isn't always the same as what's available
+-- moments later, and this pass is always safe to repeat.
 function Shared.RepairProfiles()
+    InitializeOrRepair()
     local active = Shared.GetActiveProfileName()
     print(("|cff33ff99AH Addon:|r Character key: %s"):format(Shared.myCharKey))
     print(("|cff33ff99AH Addon:|r Active profile: %s (default: %s)"):format(tostring(active), tostring(db.defaultProfile)))
@@ -155,15 +166,21 @@ function Shared.RepairProfiles()
     print("|cff33ff99AH Addon:|r Re-applied this profile's settings and flags for AH QuickPost, QuickMail, and QuickVendor.")
 end
 
--- Automatic, silent version of the above at PLAYER_LOGIN - a guaranteed-
--- everything-is-loaded point, well after every file's own top-level code
--- (including the one-time migrations above) has already run. Harmless if
--- everything was already fine; self-heals if an earlier pass ran before
--- some other SavedVariable was actually available this session.
+-- Automatic, silent version of the above, at PLAYER_ENTERING_WORLD - a
+-- later and more-guaranteed-everything-is-actually-available point than
+-- this file's own first execution, and later than PLAYER_LOGIN too.
+-- Unlike the old version of this safety net (which only reinforced
+-- whatever was already active - not enough, since a bad first guess
+-- would just get reinforced), this fully redoes both migrations and
+-- corrects the active profile if they now resolve differently. Fires
+-- only once per login (PLAYER_ENTERING_WORLD also fires on every zone
+-- change) since re-deriving more than once per session isn't useful.
 local repairFrame = CreateFrame("Frame")
-repairFrame:RegisterEvent("PLAYER_LOGIN")
-repairFrame:SetScript("OnEvent", function()
+repairFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+repairFrame:SetScript("OnEvent", function(self)
+    InitializeOrRepair()
     Shared.SwitchProfile(Shared.GetActiveProfileName())
+    self:UnregisterEvent("PLAYER_ENTERING_WORLD")
 end)
 
 function Shared.RenameProfile(oldName, newName)

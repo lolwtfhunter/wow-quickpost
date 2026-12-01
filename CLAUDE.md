@@ -244,63 +244,81 @@ would silently overwrite one of these on first login for a new module.
   immediately with no prompt (a deliberate CLI-style exception, not an
   oversight) - only the GUI button prompts.
 
-## "My profile/flagged items are gone" incident (2026-11-30) - CharKey bug + repair mechanism
+## "My profile/flagged items are gone" incident (2026-11-30) - recurred twice, still not 100% root-caused
 
 User reported profile and flagged items missing after a reload, shortly
-after the per-profile-flagged-storage update shipped. Investigated by
-reading the live SavedVariables files directly off disk (`WTF\Account\
-<account>\SavedVariables\AHQuickPost.lua` for the account-wide DBs,
-`WTF\Account\<account>\<realm-id>\<Character>\SavedVariables\
-AHQuickPost.lua` for the per-character legacy flag tables) rather than
-guessing - **confirmed nothing was actually deleted**: the old per-
-character flagged tables and the account-wide profile assignment
-(`AHQuickProfilesDB.charProfile`) were both still present and correct.
+after the per-profile-flagged-storage update shipped - **this recurred a
+second time after a full relog**, even after the first round of fixes
+below, so treat this as still only partially resolved, not closed.
 
-Found one concrete, confirmed bug while digging: `GetRealmName()` returns
-an **empty string** (not `nil`) on this server, at least sometimes - the
-old `CharKey` was `name .. "-" .. (realm or "?")`, and `"" or "?"` stays
-`""` in Lua (empty string is truthy), producing a malformed key like
+Investigated by reading the live SavedVariables files directly off disk
+(`WTF\Account\<account>\SavedVariables\AHQuickPost.lua` for the account-
+wide DBs, `WTF\Account\<account>\<realm-id>\<Character>\SavedVariables\
+AHQuickPost.lua` for the per-character legacy flag tables) rather than
+guessing - **confirmed nothing was ever actually deleted**, both times:
+the old per-character flagged tables and the account-wide profile
+assignment (`AHQuickProfilesDB.charProfile`) stayed present and correct
+on disk throughout. The symptom is specifically the *active profile*
+resolving to "Default" instead of "Main" in a given UI session, while the
+real data sits unused in `AHQuickProfilesDB`/the per-module DBs.
+
+Found one concrete, confirmed bug while digging (round 1): `GetRealmName()`
+returns an **empty string** (not `nil`) on this server - the old
+`CharKey` was `name .. "-" .. (realm or "?")`, and `"" or "?"` stays `""`
+in Lua (empty string is truthy), producing a malformed key like
 `"Gibraltar-"` with nothing after the dash, visible directly in the saved
 file. Fixed in `AHQuickShared.lua`'s `CharKey`/`NonEmpty` to treat `""`
 the same as `nil`, with a one-time migration moving any data already
-filed under the old malformed key to the corrected one (so the fix itself
-doesn't look like another data loss).
+filed under the old malformed key to the corrected one. This fix is
+correct and necessary but **was not sufficient by itself** - the second
+recurrence happened with this fix already deployed.
 
-**Never fully confirmed the exact mechanism of the reported data-loss
-symptom itself** - the user declined to share live diagnostics (slash
-command output, Options panel state) needed to pin it down further, and
-no Lua error was visible (though they have Swatter installed, which
-swallows the default red-error popup and could hide one). Given that,
-added defensive/self-healing measures instead of a single targeted fix:
-- `Shared.RepairProfiles()` (exposed as `/qp`/`/qm`/`/qv profile repair`)
-  prints the character key, active/default profile, and all profile
-  names, then re-triggers `SwitchProfile` to the already-active profile -
-  which every feature's `OnProfileChanged` listener responds to by
-  re-running its own `EnsureProfile` (idempotent - fills in anything
-  missing, never destroys existing data) and refreshing its panel.
-- The same re-trigger now also runs **automatically and silently** once
-  at `PLAYER_LOGIN` in `AHQuickShared.lua` - a guaranteed-everything-
-  loaded point, later than any file's own top-level code - as a cheap,
-  harmless-if-unneeded safety net against any remaining load-order
-  fragility on this client (which has shown such quirks before - see the
-  SavedVariables-needs-a-relog note above).
-- If this recurs, `/qp profile repair`'s printed output (character key,
-  active profile, all profiles) plus the raw SavedVariables files (same
-  two paths above) are the fastest way to diagnose it for real, instead
-  of reasoning about load order in the abstract.
-- Root cause of the original "Main is gone" report (confirmed via
-  screenshot, not just inferred): `/qp profile repair` showed `Character
-  key: Gibraltar-?`, `Active profile: Default`, `All profiles: Default` -
-  this character's session had a completely empty `AHQuickProfilesDB` in
-  memory (only the hardcoded "Default" entry), despite the real "Main"
-  data being intact on disk the whole time. `/qp profile switch Main`
-  recreated "Main" live and pulled the legacy settings/flags back in via
-  the normal `EnsureProfile` migration path, fixing it without a relog.
-  **Never fully confirmed *why* that session's `AHQuickProfilesDB` loaded
-  empty** - most likely this specific character's UI session had simply
-  been running since before "Main"/shared profiles existed and was never
-  actually reloaded, rather than a code bug (the self-heal/repair tooling
-  above was added as a hedge regardless, and is cheap to keep).
+Round 1 root cause (confirmed via screenshot of `/qp profile repair`'s
+output, not just inferred): `Character key: Gibraltar-?`, `Active
+profile: Default`, `All profiles: Default` - this character's session
+had a completely empty `AHQuickProfilesDB` in memory, despite the real
+"Main" data being intact on disk. `/qp profile switch Main` recreated
+"Main" live and pulled legacy settings/flags back in via the normal
+`EnsureProfile` migration path. User was told to then do a full relog "to
+make sure it sticks" - **it didn't stick**; after that exact relog, the
+SavedVariables file on disk still showed the OLD malformed key
+(`"Gibraltar-"`, not the fixed `"Gibraltar-?"`) holding "Main", meaning
+neither the CharKey migration nor the PLAYER_LOGIN-based repair (as it
+was implemented at the time) had actually run/taken effect during that
+specific cold login, even though the logic traces through correctly on
+paper and the same code demonstrably works when invoked manually via
+`/qp profile repair` while already in-world.
+
+**Working theory (not confirmed, no way to verify without live
+instrumentation): a cold full login behaves differently from an
+already-in-world `/reload` for when `AHQuickProfilesDB` and/or
+`UnitName("player")`/`GetRealmName()` actually become reliable** - this
+client has independently confirmed quirks around SavedVariables and
+addon load order already (see below), so this is consistent with that
+pattern rather than a wild guess, but it has not been directly observed
+(e.g. via a print at the exact moment of file-load execution).
+
+Round 2 mitigation (defensive, not a confirmed fix): refactored
+`AHQuickShared.lua`'s init/migration logic into a reusable
+`InitializeOrRepair()` function that always re-fetches the live
+`AHQuickProfilesDB` global (rather than trusting a reference grabbed at
+file-load time) and redoes both migrations from scratch - idempotent,
+safe to call repeatedly. Called once immediately at file load (as
+before), and now **a second time at `PLAYER_ENTERING_WORLD`** (later than
+`PLAYER_LOGIN`, and later than this file's own first execution) via
+`Shared.RepairProfiles()`'s internals and an automatic silent
+`repairFrame` listener that unregisters itself after firing once. If this
+recurs a *third* time even after this change, the "cold login vs reload"
+theory above is probably wrong and the real mechanism needs actual
+in-session instrumentation (e.g. a chat print inside `InitializeOrRepair`
+itself showing what `AHQuickPostDB`/`AHQuickProfilesDB` actually look
+like at that exact moment) rather than another round of defensive
+re-tries.
+
+If this recurs, `/qp profile repair`'s printed output (character key,
+active profile, all profiles) plus the raw SavedVariables files (same two
+paths above) are the fastest way to gather real evidence, instead of
+reasoning about load order in the abstract.
 
 ## Options panel content must be wrapped in a real scroll frame
 
