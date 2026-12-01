@@ -1,9 +1,10 @@
 # AH QuickPost - project notes
 
-WoW addon with two independent features: AH QuickPost (Auction House
-posting) and AH QuickMail (flag items anywhere, quick-mail them to an alt).
-See README.md for what the addon actually does. This file is operational
-notes for working on the repo itself, not user-facing documentation.
+WoW addon with three independent features: AH QuickPost (Auction House
+posting), AH QuickMail (flag items anywhere, quick-mail them to an alt),
+and AH QuickVendor (flag items anywhere, auto-sell them to a vendor). See
+README.md for what the addon actually does. This file is operational notes
+for working on the repo itself, not user-facing documentation.
 
 ## CurseForge release process
 
@@ -39,9 +40,10 @@ Key facts the workflow depends on:
   in this repo or its history - if it's ever missing/revoked, a new one
   needs to be generated and added as that same secret name.
 - The packaging step must copy every `.lua`/`.xml` file the `.toc` lists -
-  it's been caught once already shipping a zip missing `AHQuickMail.lua`
-  because the step predated that file. Keep it in sync with the `.toc`'s
-  file list when adding new source files.
+  it's been caught twice already (once missing `AHQuickMail.lua`, once
+  missing `AHQuickVendor.lua`) because the step predated those files. Keep
+  it in sync with the `.toc`'s file list every time a new source file is
+  added - this is a recurring mistake, double-check it explicitly.
 
 ## SavedVariables / settings persistence
 
@@ -74,11 +76,11 @@ Key facts the workflow depends on:
   (price rounding, auction duration labels, game-version ID above) are
   specific to this flavor - see `IsForeverFlavor()` in `AHQuickPost.lua`.
 
-## Profiles (both modules)
+## Profiles (all three modules)
 
-Both `AHQuickPost.lua` and `AHQuickMail.lua` each have their own
-independent, hand-rolled profile system (no shared code between them, per
-the no-cross-dependency rule below) with the same shape:
+`AHQuickPost.lua`, `AHQuickMail.lua`, and `AHQuickVendor.lua` each have
+their own independent, hand-rolled profile system (no shared code between
+them, per the no-cross-dependency rule below) with the same shape:
 
 - `rootDB.profiles["Name"] = { ...settings... }` - the actual settings
   table each module's code reads/writes (`db.duration`, `db.recipient`,
@@ -100,15 +102,36 @@ the no-cross-dependency rule below) with the same shape:
   because Lua upvalues are live references to the variable slot, not
   snapshots - this is what makes switching profiles take effect with no
   `/reload`. If you ever add a new top-level `local db = ...` anywhere in
-  either file, you'll break this (it'd shadow the upvalue instead of
-  reassigning it) - don't.
+  any of the three files, you'll break this (it'd shadow the upvalue
+  instead of reassigning it) - don't.
+- Every settings panel also has a "Save Settings" button at the bottom.
+  It's not load-bearing - every setting already writes to `db` the instant
+  it's set (click, Enter, or tab-away) - it exists only to force-commit
+  whatever's still sitting in a text box that hasn't fired its commit event
+  yet, and to print an explicit confirmation naming the active profile and
+  character. Keep this pattern (and the button) in any new module added
+  alongside these three.
+
+## Default keybinds already in use
+
+Pick an unused key for any new per-item flag/action: `END` (QuickPost's
+post key), `HOME` (QuickMail's flag key), `DELETE` (QuickVendor's flag
+key). All three are only ever auto-assigned once, the very first time that
+binding has never been set (`rootDB.defaultBindSet` guards it per module),
+and the player can always rebind them anyway - but a clashing *default*
+would silently overwrite one of these on first login for a new module.
 
 ## Known UI/compatibility limits
 
-- The bag-slot flag overlay (a small gold dot) only works on Blizzard's
+- The bag-slot flag overlays (a small gold dot for AH QuickMail, bottom-
+  right; a small red dot for AH QuickVendor, bottom-left - different
+  corners so both can show on the same item) only work on Blizzard's
   default container buttons, or bag addons that still reuse Blizzard's
   button update code/mixins (`ContainerFrameItemButton_OnUpdate` or
   `ContainerFrameItemButtonMixin.Update`, both hooked). It cannot work on a
   fully custom-drawn bag UI - there's no general WoW event for "an item
-  icon was drawn" to hook. The "Flagged for Mail" tooltip line is the one
-  guaranteed-to-work indicator regardless of bag addon.
+  icon was drawn" to hook. The "Flagged for Mail"/"Flagged to Vendor"
+  tooltip lines are the one guaranteed-to-work indicator regardless of bag
+  addon - still unconfirmed whether the dots render at all in the user's
+  actual bag UI (a prior ask for which bag addon they use went
+  unanswered); don't assume the overlay works for them without asking.

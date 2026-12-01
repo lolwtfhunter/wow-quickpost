@@ -859,6 +859,25 @@ local function BuildOptionsPanel()
     flaggedHelp:SetJustifyH("LEFT")
     flaggedHelp:SetText("Flags are per-character (based on what's in this character's bags) and persist across sessions until you unflag them.")
 
+    -- Save Settings: the recipient already saves the instant you press
+    -- Enter or tab away - this button force-commits anything still sitting
+    -- in the box, and gives an explicit, visible confirmation that it's
+    -- saved to this character's current profile.
+    local saveButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    saveButton:SetSize(140, 26)
+    saveButton:SetPoint("TOPLEFT", flaggedHelp, "BOTTOMLEFT", 0, -16)
+    saveButton:SetText("Save Settings")
+    saveButton:SetScript("OnClick", function()
+        local text = recipientBox:GetText()
+        if text and text ~= "" then
+            db.recipient = text
+        end
+        print(PREFIX .. ("Settings saved to profile '%s' (character %s)."):format(GetActiveProfileName(), myCharKey))
+    end)
+    AddHelpText(panel, saveButton,
+        "Everything above already saves as you set it - this just makes sure anything still being typed is committed too, and confirms it in chat.",
+        saveButton)
+
     RefreshAll = function()
         RefreshProfiles()
         keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")))

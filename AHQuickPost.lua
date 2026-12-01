@@ -1175,6 +1175,26 @@ local function BuildOptionsPanel()
         "Your posted price is set to the lowest current price minus this many copper, so your auction lists just below it.",
         undercutLabel)
 
+    -- Save Settings: every setting above already saves the instant you set
+    -- it (click, Enter, or tabbing away) - this button exists to force-
+    -- commit anything still sitting in a text box you haven't tabbed out
+    -- of yet, and to give an explicit, visible confirmation that it's all
+    -- saved to this character's current profile.
+    local saveButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    saveButton:SetSize(140, 26)
+    saveButton:SetPoint("TOPLEFT", undercutLabel, "BOTTOMLEFT", 0, -36)
+    saveButton:SetText("Save Settings")
+    saveButton:SetScript("OnClick", function()
+        local n = undercutBox:GetNumber()
+        if n and n > 0 then
+            db.undercut = n
+        end
+        print(PREFIX .. ("Settings saved to profile '%s' (character %s)."):format(GetActiveProfileName(), myCharKey))
+    end)
+    AddHelpText(panel, saveButton,
+        "Everything above already saves as you set it - this just makes sure anything still being typed is committed too, and confirms it in chat.",
+        saveButton)
+
     RefreshAll = function()
         RefreshProfiles()
         RefreshKey1()

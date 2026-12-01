@@ -1,0 +1,923 @@
+-- AH QuickVendor: flag items anywhere (soulbound junk you can't mail, or
+-- anything else you've decided isn't worth selling/mailing) and sell them to
+-- a vendor in one click - either automatically the moment a vendor window
+-- opens, or with a manual button/command if you'd rather trigger it
+-- yourself. Deliberately has no code dependency on AH QuickPost or AH
+-- QuickMail (and vice versa) - separate SavedVariables, separate keybind,
+-- separate everything, bundled in the same addon folder only.
+
+-- Settings convention (keep this true in every future edit): only ever
+-- initialize a field with `db.x = db.x or default`, never `db.x = default`
+-- or `AHQuickVendorDB = {}`/`AHQuickVendorCharDB = {}` outright, so a saved
+-- value is never silently replaced by a reload or an addon update.
+AHQuickVendorDB = AHQuickVendorDB or {}         -- account-wide: profiles, keybind-set flag
+local rootDB = AHQuickVendorDB
+
+-- Profiles: a named "auto-sell on vendor open" setting, kept account-wide
+-- so it's identical and *live* for every character assigned to it. Own
+-- profile system, separate from AH QuickPost's and AH QuickMail's (same
+-- pattern, no shared code/state) per this addon's independence between
+-- features. See the Profiles section of this panel to switch, create,
+-- delete, or assign a profile to any character (even one not logged in).
+rootDB.profiles = rootDB.profiles or {}
+rootDB.defaultProfile = rootDB.defaultProfile or "Default"
+rootDB.charProfile = rootDB.charProfile or {}
+rootDB.knownChars = rootDB.knownChars or {}
+
+local function CharKey(name, realm)
+    name = name or UnitName("player") or "?"
+    realm = realm or GetRealmName() or "?"
+    return name .. "-" .. realm
+end
+
+local myCharKey = CharKey()
+rootDB.knownChars[myCharKey] = true
+
+local activeProfileName = rootDB.charProfile[myCharKey]
+if not activeProfileName or not rootDB.profiles[activeProfileName] then
+    activeProfileName = rootDB.defaultProfile
+    rootDB.charProfile[myCharKey] = activeProfileName
+end
+rootDB.profiles[activeProfileName] = rootDB.profiles[activeProfileName] or {}
+local db = rootDB.profiles[activeProfileName]
+
+db.autoSell = (db.autoSell == nil) and true or db.autoSell -- sell flagged items the instant a vendor window opens, by default
+
+local function GetActiveProfileName()
+    return rootDB.charProfile[myCharKey]
+end
+
+local function GetProfileNames()
+    local names = {}
+    for name in pairs(rootDB.profiles) do
+        table.insert(names, name)
+    end
+    table.sort(names)
+    return names
+end
+
+-- See AHQuickPost.lua's SwitchProfile for why this reassigns the `db`
+-- upvalue directly rather than through a wrapper - every function below
+-- that closes over `db` sees the new profile's autoSell setting instantly.
+local function SwitchProfile(profileName)
+    rootDB.profiles[profileName] = rootDB.profiles[profileName] or {}
+    rootDB.charProfile[myCharKey] = profileName
+    db = rootDB.profiles[profileName]
+    db.autoSell = (db.autoSell == nil) and true or db.autoSell
+end
+
+local function AssignProfileToCharacter(charKey, profileName)
+    rootDB.profiles[profileName] = rootDB.profiles[profileName] or {}
+    if charKey == myCharKey then
+        SwitchProfile(profileName)
+    else
+        rootDB.charProfile[charKey] = profileName
+    end
+end
+
+local function DeleteProfile(profileName)
+    local names = GetProfileNames()
+    if #names <= 1 then
+        return false, "can't delete the only profile"
+    end
+    rootDB.profiles[profileName] = nil
+    if rootDB.defaultProfile == profileName then
+        for _, n in ipairs(names) do
+            if n ~= profileName then
+                rootDB.defaultProfile = n
+                break
+            end
+        end
+    end
+    for charKey, assigned in pairs(rootDB.charProfile) do
+        if assigned == profileName then
+            rootDB.charProfile[charKey] = rootDB.defaultProfile
+        end
+    end
+    SwitchProfile(GetActiveProfileName())
+    return true
+end
+
+AHQuickVendorCharDB = AHQuickVendorCharDB or {}  -- per-character: which item IDs are flagged to vendor
+AHQuickVendorCharDB.flagged = AHQuickVendorCharDB.flagged or {}
+local flagged = AHQuickVendorCharDB.flagged
+
+local PREFIX = "|cff33ff99AH QuickVendor:|r "
+local WARN = "|cffffcc00AH QuickVendor:|r "
+local ERR = "|cffff4444AH QuickVendor:|r "
+
+-- ---------------------------------------------------------------------------
+-- Bag API shim (own copy, not shared with the other two files on purpose).
+-- ---------------------------------------------------------------------------
+local function GetNumSlots(bag)
+    local ok, result
+    if C_Container and C_Container.GetContainerNumSlots then
+        ok, result = pcall(C_Container.GetContainerNumSlots, bag)
+    else
+        ok, result = pcall(GetContainerNumSlots, bag)
+    end
+    return ok and result or nil
+end
+
+local function GetItemIDFromLink(link)
+    if not link then return nil end
+    if C_Item and C_Item.GetItemInfoInstant then
+        return C_Item.GetItemInfoInstant(link)
+    end
+    return GetItemInfoInstant(link)
+end
+
+local function GetSlotInfo(bag, slot)
+    if C_Container and C_Container.GetContainerItemInfo then
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        if not info then return nil end
+        local itemID = info.itemID or GetItemIDFromLink(info.hyperlink)
+        return itemID, info.stackCount, info.hyperlink
+    end
+    local _, count, _, _, _, _, link, _, _, itemID = GetContainerItemInfo(bag, slot)
+    itemID = itemID or GetItemIDFromLink(link)
+    if not itemID then return nil end
+    return itemID, count, link
+end
+
+local function UseSlot(bag, slot)
+    if C_Container and C_Container.UseContainerItem then
+        C_Container.UseContainerItem(bag, slot)
+    else
+        UseContainerItem(bag, slot)
+    end
+end
+
+-- Probe every index in the known container range rather than assuming a
+-- fixed bag count - covers the backpack, every equipped bag, the Reagent
+-- Bag, and anything else, regardless of name or expansion.
+local function GetBagIndices()
+    local bags = {}
+    for i = 0, 12 do
+        local numSlots = GetNumSlots(i)
+        if numSlots and numSlots > 0 then
+            table.insert(bags, i)
+        end
+    end
+    return bags
+end
+
+-- ---------------------------------------------------------------------------
+-- Flagging: itemID-based (not bag/slot-based), same reasoning as AH
+-- QuickMail - a flag survives inventory shuffling and covers anything you
+-- pick up later too, and persists across sessions until you unflag it.
+-- ---------------------------------------------------------------------------
+local function IsFlagged(itemID)
+    return itemID and flagged[itemID]
+end
+
+local function CountFlagged()
+    local n = 0
+    for _ in pairs(flagged) do n = n + 1 end
+    return n
+end
+
+-- Best-effort visual overlay on default container item buttons (and any bag
+-- addon that still reuses Blizzard's container button frames/mixins) - a
+-- red dot, bottom-LEFT corner, so it's visually distinct from (and can
+-- coexist on screen with) AH QuickMail's gold dot in the bottom-RIGHT
+-- corner if an item somehow ends up flagged for both. The tooltip line
+-- below is the guaranteed-to-work indicator regardless of bag UI - there's
+-- no universal "an item icon was drawn" event this can hook for a fully
+-- custom bag addon, so this overlay is a nice-to-have on top of the
+-- tooltip line, not a replacement for it.
+local overlays = setmetatable({}, { __mode = "k" })
+
+local function GetOverlay(button)
+    local tex = overlays[button]
+    if not tex then
+        tex = button:CreateTexture(nil, "OVERLAY")
+        tex:SetColorTexture(1, 0.2, 0.2, 1) -- small red dot, not a full icon
+        tex:SetSize(7, 7)
+        tex:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT", 2, 2)
+        overlays[button] = tex
+    end
+    return tex
+end
+
+local function UpdateButtonOverlay(button)
+    if not (button and button.GetParent) then return end
+    local ok, bag = pcall(function() return button:GetParent() and button:GetParent():GetID() end)
+    local slot = button:GetID()
+    if not (ok and bag and slot) then return end
+    local itemID = GetSlotInfo(bag, slot)
+    local tex = GetOverlay(button)
+    if IsFlagged(itemID) then
+        tex:Show()
+    else
+        tex:Hide()
+    end
+end
+
+if ContainerFrameItemButton_OnUpdate then
+    hooksecurefunc("ContainerFrameItemButton_OnUpdate", UpdateButtonOverlay)
+end
+if ContainerFrameItemButtonMixin and ContainerFrameItemButtonMixin.Update then
+    pcall(hooksecurefunc, ContainerFrameItemButtonMixin, "Update", UpdateButtonOverlay)
+end
+
+local function ForceContainerRefresh()
+    if not ContainerFrame_Update then return end
+    for i = 1, 13 do
+        local frame = _G["ContainerFrame" .. i]
+        if frame and frame:IsShown() then
+            pcall(ContainerFrame_Update, frame)
+        end
+    end
+end
+
+-- Tooltip annotation - works regardless of which bag addon is in use, since
+-- it hangs off Blizzard's shared GameTooltip rather than any specific bag
+-- frame. Distinct color (orange-red) from AH QuickMail's gold tooltip line.
+local function OnTooltipItem(tooltip)
+    local _, link = tooltip:GetItem()
+    if not link then return end
+    local itemID = GetItemIDFromLink(link)
+    if IsFlagged(itemID) then
+        tooltip:AddLine("|cffff6a00Flagged to Vendor|r")
+        tooltip:Show()
+    end
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip)
+        if tooltip == GameTooltip then OnTooltipItem(tooltip) end
+    end)
+elseif GameTooltip.HasScript and GameTooltip:HasScript("OnTooltipSetItem") then
+    GameTooltip:HookScript("OnTooltipSetItem", OnTooltipItem)
+end
+
+-- ---------------------------------------------------------------------------
+-- Toggle flag keybind (default DELETE - works anywhere, not just at a
+-- vendor, since flagging usually happens while out looting).
+-- ---------------------------------------------------------------------------
+function AHQuickVendor_ToggleFlagHoveredKey()
+    if not (GameTooltip and GameTooltip:IsShown()) then
+        print(WARN .. "Hover an item first, then press this key.")
+        return
+    end
+    local _, link = GameTooltip:GetItem()
+    if not link then
+        print(WARN .. "No item under your cursor.")
+        return
+    end
+    local itemID = GetItemIDFromLink(link)
+    if not itemID then
+        print(ERR .. "Couldn't identify that item.")
+        return
+    end
+
+    if flagged[itemID] then
+        flagged[itemID] = nil
+        print(PREFIX .. ("Unflagged %s."):format(link))
+    else
+        flagged[itemID] = true
+        print(PREFIX .. ("Flagged %s to vendor - sells automatically next time you open a vendor (or use Sell Flagged)."):format(link))
+    end
+
+    ForceContainerRefresh()
+    if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+end
+
+BINDING_HEADER_AHQUICKVENDOR = "AH QuickVendor"
+BINDING_NAME_AHQUICKVENDOR_TOGGLEFLAG = "Toggle Vendor Flag on Hovered Item"
+
+local bindLoader = CreateFrame("Frame")
+bindLoader:RegisterEvent("PLAYER_LOGIN")
+bindLoader:SetScript("OnEvent", function()
+    if rootDB.defaultBindSet then return end
+    rootDB.defaultBindSet = true
+    if not GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG") then
+        SetBinding("DELETE", "AHQUICKVENDOR_TOGGLEFLAG")
+        SaveBindings(GetCurrentBindingSet())
+        print(PREFIX .. "Keybind set: hover any item and press DELETE to flag/unflag it for vendoring. Change it anytime under Key Bindings > AH QuickVendor, or this addon's Options panel.")
+    end
+end)
+
+-- ---------------------------------------------------------------------------
+-- Vendor integration: sell every flagged item the moment the vendor window
+-- opens (if enabled - see the profile's autoSell setting), and a manual
+-- "Sell Flagged Items" button/command for whenever auto-sell is off or
+-- didn't catch everything (e.g. you flagged something new while the vendor
+-- window was already open).
+-- ---------------------------------------------------------------------------
+local function FindFlaggedStacks()
+    local stacks = {}
+    for _, bag in ipairs(GetBagIndices()) do
+        local numSlots = GetNumSlots(bag)
+        if numSlots then
+            for slot = 1, numSlots do
+                local itemID, count, link = GetSlotInfo(bag, slot)
+                if IsFlagged(itemID) then
+                    table.insert(stacks, { bag = bag, slot = slot, itemID = itemID, link = link })
+                end
+            end
+        end
+    end
+    return stacks
+end
+
+function AHQuickVendor_SellFlagged()
+    if InCombatLockdown() then
+        print(ERR .. "Can't sell items while in combat.")
+        return
+    end
+    if not (MerchantFrame and MerchantFrame:IsShown()) then
+        print(ERR .. "Open a vendor first.")
+        return
+    end
+
+    local stacks = FindFlaggedStacks()
+    if #stacks == 0 then
+        print(WARN .. "No flagged items found in your bags.")
+        return
+    end
+
+    local sold = 0
+    for _, stack in ipairs(stacks) do
+        local ok = pcall(UseSlot, stack.bag, stack.slot)
+        if ok then sold = sold + 1 end
+    end
+
+    print(PREFIX .. ("Sold %d flagged item(s)."):format(sold))
+    if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+end
+
+local vendorPanel
+
+local function CreateVendorPanel()
+    if vendorPanel then return vendorPanel end
+    if not MerchantFrame then return nil end
+
+    local panel = CreateFrame("Frame", "AHQuickVendorPanel", MerchantFrame, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    panel:SetSize(180, 100)
+    panel:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", 4, 0)
+    if panel.SetBackdrop then
+        panel:SetBackdrop({
+            bgFile = "Interface/Tooltips/UI-Tooltip-Background",
+            edgeFile = "Interface/Tooltips/UI-Tooltip-Border",
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        panel:SetBackdropColor(0, 0, 0, 0.8)
+    end
+
+    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 12, -12)
+    title:SetText("AH QuickVendor")
+
+    local countText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    countText:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -10)
+    countText:SetWidth(156)
+    countText:SetJustifyH("LEFT")
+    panel.countText = countText
+
+    local sellButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    sellButton:SetSize(156, 24)
+    sellButton:SetPoint("TOPLEFT", countText, "BOTTOMLEFT", 0, -12)
+    sellButton:SetText("Sell Flagged Items")
+    sellButton:SetScript("OnClick", function()
+        AHQuickVendor_SellFlagged()
+    end)
+
+    vendorPanel = panel
+    return panel
+end
+
+function AHQuickVendor_RefreshPanel()
+    local panel = vendorPanel
+    if not panel then return end
+    panel.countText:SetText(("Flagged items: %d"):format(CountFlagged()))
+end
+
+local function OnMerchantShown()
+    local panel = CreateVendorPanel()
+    if panel then
+        panel:Show()
+        AHQuickVendor_RefreshPanel()
+    end
+    if db.autoSell then
+        AHQuickVendor_SellFlagged()
+    end
+end
+
+local merchantWatcher = CreateFrame("Frame")
+merchantWatcher:RegisterEvent("MERCHANT_SHOW")
+merchantWatcher:RegisterEvent("MERCHANT_CLOSED")
+merchantWatcher:SetScript("OnEvent", function(self, event)
+    if event == "MERCHANT_SHOW" then
+        OnMerchantShown()
+    elseif event == "MERCHANT_CLOSED" then
+        if vendorPanel then vendorPanel:Hide() end
+    end
+end)
+
+if MerchantFrame then
+    MerchantFrame:HookScript("OnShow", OnMerchantShown)
+end
+
+-- ---------------------------------------------------------------------------
+-- Options panel (registered as its own Settings sub-category under AH
+-- QuickPost, same pattern as AH QuickMail's, but entirely separate
+-- code/state).
+-- ---------------------------------------------------------------------------
+local function CaptureKeyLabel(key)
+    return key or "Not Bound"
+end
+
+-- Own copy of AH QuickPost's AddHelpText helper (not shared, on purpose).
+local function AddHelpText(panel, anchorTo, text, hoverOwner)
+    local help = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    help:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -4)
+    help:SetWidth(520)
+    help:SetJustifyH("LEFT")
+    help:SetText(text)
+
+    if hoverOwner then
+        hoverOwner:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(text, nil, nil, nil, nil, true)
+            GameTooltip:Show()
+        end)
+        hoverOwner:HookScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+    end
+
+    return help
+end
+
+-- ---------------------------------------------------------------------------
+-- Profiles section (own independent system - see the comment above
+-- rootDB.profiles at the top of this file). Switch this character's
+-- profile, create new ones, mark one default, delete the current one, and
+-- assign a profile to any character by name - including one not currently
+-- logged in.
+-- ---------------------------------------------------------------------------
+local function BuildProfileSection(panel, anchorTo, notifyChanged)
+    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -28)
+    label:SetText("Profile (this character):")
+
+    local switchButtons = {}
+    local newNameBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    newNameBox:SetSize(130, 24)
+    newNameBox:SetAutoFocus(false)
+
+    local createButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    createButton:SetSize(70, 24)
+    createButton:SetText("Create")
+
+    local defaultButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    defaultButton:SetSize(280, 24)
+
+    local deleteButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    deleteButton:SetSize(140, 24)
+    deleteButton:SetText("Delete This Profile")
+
+    local charLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    charLabel:SetText("Assign profile to character:")
+
+    local charNameBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    charNameBox:SetSize(150, 24)
+    charNameBox:SetAutoFocus(false)
+
+    local assignTargetIndex = 1
+    local assignCycleButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    assignCycleButton:SetSize(110, 24)
+
+    local assignButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    assignButton:SetSize(70, 24)
+    assignButton:SetText("Assign")
+
+    local charListText = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    charListText:SetWidth(520)
+    charListText:SetJustifyH("LEFT")
+
+    local Refresh
+
+    local switchHelp = AddHelpText(panel, label,
+        "The auto-sell setting below belongs to this profile. Characters sharing a profile share it live - change it on one and every character on it sees the change immediately. Type a name and click Create to make (and switch to) a new one.",
+        label)
+
+    defaultButton:SetPoint("TOPLEFT", switchHelp, "BOTTOMLEFT", 0, -10)
+    deleteButton:SetPoint("LEFT", defaultButton, "RIGHT", 10, 0)
+    local defaultHelp = AddHelpText(panel, defaultButton,
+        "A brand-new character (one that's never opened this addon before) starts on whichever profile is marked default.",
+        defaultButton)
+
+    charLabel:SetPoint("TOPLEFT", defaultHelp, "BOTTOMLEFT", 0, -28)
+    charNameBox:SetPoint("LEFT", charLabel, "RIGHT", 12, 0)
+    assignCycleButton:SetPoint("LEFT", charNameBox, "RIGHT", 8, 0)
+    assignButton:SetPoint("LEFT", assignCycleButton, "RIGHT", 8, 0)
+    local charHelp = AddHelpText(panel, charLabel,
+        "Puts any character - even one you're not logged into right now - onto the profile named on the button, so one profile can cover several characters without visiting each one. Omit the realm to use this character's own realm.",
+        charLabel)
+
+    charListText:SetPoint("TOPLEFT", charHelp, "BOTTOMLEFT", 0, -16)
+
+    Refresh = function()
+        for _, b in ipairs(switchButtons) do b:Hide() end
+        wipe(switchButtons)
+
+        local names = GetProfileNames()
+        local active = GetActiveProfileName()
+        local prevAnchor = label
+        for i, name in ipairs(names) do
+            local btn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+            btn:SetSize(math.max(70, #name * 7 + 24), 24)
+            if i == 1 then
+                btn:SetPoint("LEFT", label, "RIGHT", 12, 0)
+            else
+                btn:SetPoint("LEFT", prevAnchor, "RIGHT", 6, 0)
+            end
+            btn:SetText(name)
+            btn:SetScript("OnClick", function()
+                SwitchProfile(name)
+                if notifyChanged then notifyChanged() end
+            end)
+            if name == active then btn:LockHighlight() else btn:UnlockHighlight() end
+            prevAnchor = btn
+            table.insert(switchButtons, btn)
+        end
+
+        newNameBox:ClearAllPoints()
+        newNameBox:SetPoint("LEFT", prevAnchor, "RIGHT", 10, 0)
+        createButton:ClearAllPoints()
+        createButton:SetPoint("LEFT", newNameBox, "RIGHT", 4, 0)
+
+        local assignNames = GetProfileNames()
+        if assignTargetIndex > #assignNames then assignTargetIndex = 1 end
+        assignCycleButton:SetText(assignNames[assignTargetIndex] or active)
+
+        defaultButton:SetText(("Set '%s' as Default for New Characters"):format(active or "?"))
+        if deleteButton.SetEnabled then deleteButton:SetEnabled(#names > 1) end
+
+        local lines = {}
+        local keys = {}
+        for k in pairs(rootDB.knownChars) do table.insert(keys, k) end
+        table.sort(keys)
+        for _, k in ipairs(keys) do
+            table.insert(lines, ("  %s - %s"):format(k, rootDB.charProfile[k] or rootDB.defaultProfile))
+        end
+        charListText:SetText("Known characters:\n" .. (#lines > 0 and table.concat(lines, "\n") or "  (none yet)"))
+    end
+
+    newNameBox:SetScript("OnEnterPressed", function(self)
+        local name = self:GetText()
+        if name and name ~= "" then
+            SwitchProfile(name)
+            self:SetText("")
+            self:ClearFocus()
+            if notifyChanged then notifyChanged() end
+        end
+    end)
+    createButton:SetScript("OnClick", function()
+        local name = newNameBox:GetText()
+        if name and name ~= "" then
+            SwitchProfile(name)
+            newNameBox:SetText("")
+            if notifyChanged then notifyChanged() end
+        end
+    end)
+
+    defaultButton:SetScript("OnClick", function()
+        rootDB.defaultProfile = GetActiveProfileName()
+        print(PREFIX .. ("'%s' is now the default profile for new characters."):format(GetActiveProfileName()))
+        Refresh()
+    end)
+
+    deleteButton:SetScript("OnClick", function()
+        local name = GetActiveProfileName()
+        local ok, err = DeleteProfile(name)
+        if ok then
+            print(PREFIX .. ("Deleted profile '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
+            if notifyChanged then notifyChanged() end
+        else
+            print(ERR .. "Couldn't delete this profile - " .. err .. ".")
+        end
+    end)
+
+    assignCycleButton:SetScript("OnClick", function()
+        local names = GetProfileNames()
+        assignTargetIndex = (assignTargetIndex % #names) + 1
+        assignCycleButton:SetText(names[assignTargetIndex])
+    end)
+
+    assignButton:SetScript("OnClick", function()
+        local typed = charNameBox:GetText()
+        if not typed or typed == "" then
+            print(ERR .. "Type a character name first.")
+            return
+        end
+        local name, realm = typed:match("^(.-)-(.+)$")
+        local charKey = (name and realm) and CharKey(name, realm) or CharKey(typed, nil)
+        local names = GetProfileNames()
+        local targetProfile = names[assignTargetIndex] or GetActiveProfileName()
+        AssignProfileToCharacter(charKey, targetProfile)
+        print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, targetProfile,
+            charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
+        charNameBox:SetText("")
+        if notifyChanged then notifyChanged() end
+    end)
+
+    Refresh()
+    return charListText, Refresh
+end
+
+local function BuildOptionsPanel()
+    local panel = CreateFrame("Frame")
+    -- Shows as a sub-entry under the "AH QuickPost" addon category (see the
+    -- registration block below) rather than its own separate addon in the
+    -- Options list - this is purely a UI grouping choice, not a code
+    -- dependency: AHQuickVendor still never calls into the other two files.
+    panel.name = "Vendor"
+
+    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetText("AH QuickVendor")
+
+    local subtitle = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
+    subtitle:SetWidth(520)
+    subtitle:SetJustifyH("LEFT")
+    subtitle:SetText("Hover any item, anywhere, and press the key below to flag or unflag it to sell to a vendor - handy for soulbound junk you can't mail, or anything else not worth auctioning. Flagged items sell automatically when you open a vendor (unless you turn that off below), or anytime via Sell Flagged Items.")
+
+    -- Profiles (forward-declared RefreshAll so the section can trigger a
+    -- full panel refresh immediately after a switch/create/delete)
+    local RefreshAll
+    local profileListText, RefreshProfiles = BuildProfileSection(panel, subtitle, function()
+        if RefreshAll then RefreshAll() end
+    end)
+
+    local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    keyLabel:SetPoint("TOPLEFT", profileListText, "BOTTOMLEFT", 0, -24)
+    keyLabel:SetText("Flag key:")
+
+    local keyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    keyButton:SetSize(160, 24)
+    keyButton:SetPoint("LEFT", keyLabel, "RIGHT", 12, 0)
+    keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")))
+
+    local captureFrame = CreateFrame("Frame", nil, panel)
+    captureFrame:Hide()
+    captureFrame:EnableKeyboard(true)
+    captureFrame:EnableMouse(true)
+    captureFrame:SetPropagateKeyboardInput(false)
+
+    local function StopCapture()
+        captureFrame:Hide()
+        keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")))
+    end
+
+    local function ApplyKey(key)
+        local existing = GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")
+        if existing then
+            SetBinding(existing, nil)
+        end
+        SetBinding(key, "AHQUICKVENDOR_TOGGLEFLAG")
+        SaveBindings(GetCurrentBindingSet())
+        StopCapture()
+    end
+
+    keyButton:SetScript("OnClick", function()
+        keyButton:SetText("Press a key...")
+        captureFrame:Show()
+    end)
+
+    captureFrame:SetScript("OnKeyDown", function(self, key)
+        if key == "ESCAPE" then
+            StopCapture()
+            return
+        end
+        if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL"
+            or key == "LALT" or key == "RALT" or key == "UNKNOWN" then
+            return
+        end
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyKey(prefix .. key)
+    end)
+
+    captureFrame:SetScript("OnMouseDown", function(self, button)
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyKey(prefix .. button)
+    end)
+
+    local clearButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clearButton:SetSize(70, 24)
+    clearButton:SetPoint("LEFT", keyButton, "RIGHT", 8, 0)
+    clearButton:SetText("Clear")
+    clearButton:SetScript("OnClick", function()
+        local existing = GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")
+        if existing then
+            SetBinding(existing, nil)
+            SaveBindings(GetCurrentBindingSet())
+        end
+        StopCapture()
+    end)
+
+    local keyHelp = AddHelpText(panel, keyLabel,
+        "Works anywhere, not just at a vendor - flag items as you loot them.",
+        keyButton)
+
+    -- Auto-sell toggle
+    local autoSellButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    autoSellButton:SetSize(260, 24)
+    autoSellButton:SetPoint("TOPLEFT", keyHelp, "BOTTOMLEFT", 0, -28)
+    local function RefreshAutoSellButton()
+        autoSellButton:SetText(db.autoSell and "Auto-Sell on Vendor Open: ON" or "Auto-Sell on Vendor Open: OFF")
+    end
+    autoSellButton:SetScript("OnClick", function()
+        db.autoSell = not db.autoSell
+        RefreshAutoSellButton()
+    end)
+    local autoSellHelp = AddHelpText(panel, autoSellButton,
+        "When on, flagged items sell the instant you open any vendor. When off, use the Sell Flagged Items button/command at a vendor instead.",
+        autoSellButton)
+
+    local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    flaggedLabel:SetPoint("TOPLEFT", autoSellHelp, "BOTTOMLEFT", 0, -28)
+    flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
+
+    local clearAllButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clearAllButton:SetSize(120, 24)
+    clearAllButton:SetPoint("LEFT", flaggedLabel, "RIGHT", 12, 0)
+    clearAllButton:SetText("Clear All Flags")
+    clearAllButton:SetScript("OnClick", function()
+        wipe(flagged)
+        ForceContainerRefresh()
+        flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
+        if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+    end)
+
+    local flaggedHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    flaggedHelp:SetPoint("TOPLEFT", flaggedLabel, "BOTTOMLEFT", 0, -10)
+    flaggedHelp:SetWidth(520)
+    flaggedHelp:SetJustifyH("LEFT")
+    flaggedHelp:SetText("Flags are per-character (based on what's in this character's bags) and persist across sessions until you unflag them.")
+
+    -- Save Settings: the auto-sell toggle already saves the instant you
+    -- click it - this button exists for the same explicit, visible
+    -- confirmation the other two panels have.
+    local saveButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    saveButton:SetSize(140, 26)
+    saveButton:SetPoint("TOPLEFT", flaggedHelp, "BOTTOMLEFT", 0, -16)
+    saveButton:SetText("Save Settings")
+    saveButton:SetScript("OnClick", function()
+        print(PREFIX .. ("Settings saved to profile '%s' (character %s)."):format(GetActiveProfileName(), myCharKey))
+    end)
+    AddHelpText(panel, saveButton,
+        "Everything above already saves as you set it - this just confirms it in chat.",
+        saveButton)
+
+    RefreshAll = function()
+        RefreshProfiles()
+        keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")))
+        RefreshAutoSellButton()
+        flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged()))
+    end
+    panel:SetScript("OnShow", RefreshAll)
+
+    if Settings and Settings.RegisterCanvasLayoutSubcategory and AHQuickPost_OptionsCategory then
+        -- Nested under AH QuickPost's own category, set up by
+        -- AHQuickPost.lua (which loads first per the .toc file order). Only
+        -- reads that global for UI placement - no functional coupling.
+        local subcategory = Settings.RegisterCanvasLayoutSubcategory(AHQuickPost_OptionsCategory, panel, panel.name)
+        subcategory.ID = panel.name
+        AHQuickVendor_OptionsCategory = subcategory
+    elseif Settings and Settings.RegisterCanvasLayoutCategory then
+        -- Fallback if AH QuickPost's category wasn't found (e.g. load order
+        -- changed) - register our own top-level category rather than
+        -- losing the options panel entirely.
+        local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
+        category.ID = panel.name
+        Settings.RegisterAddOnCategory(category)
+        AHQuickVendor_OptionsCategory = category
+    elseif InterfaceOptions_AddCategory then
+        panel.parent = "AH QuickPost"
+        InterfaceOptions_AddCategory(panel)
+        AHQuickVendor_OptionsPanel = panel
+    end
+
+    return panel
+end
+
+BuildOptionsPanel()
+
+function AHQuickVendor_OpenOptions()
+    if Settings and Settings.OpenToCategory and AHQuickVendor_OptionsCategory then
+        Settings.OpenToCategory(AHQuickVendor_OptionsCategory.ID)
+    elseif InterfaceOptionsFrame_OpenToCategory and AHQuickVendor_OptionsPanel then
+        InterfaceOptionsFrame_OpenToCategory(AHQuickVendor_OptionsPanel)
+        InterfaceOptionsFrame_OpenToCategory(AHQuickVendor_OptionsPanel)
+    else
+        print(ERR .. "Couldn't open the options panel on this client.")
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Slash commands
+-- ---------------------------------------------------------------------------
+SLASH_AHQUICKVENDOR1 = "/ahqv"
+SLASH_AHQUICKVENDOR2 = "/qv"
+SlashCmdList["AHQUICKVENDOR"] = function(msg)
+    local cmd, rest = msg:match("^(%S*)%s*(.-)$")
+    cmd = (cmd or ""):lower()
+
+    if cmd == "sell" then
+        AHQuickVendor_SellFlagged()
+
+    elseif cmd == "clear" then
+        wipe(flagged)
+        ForceContainerRefresh()
+        if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+        print(PREFIX .. "Cleared all vendor flags.")
+
+    elseif cmd == "flagged" then
+        print(PREFIX .. CountFlagged() .. " item(s) flagged to vendor.")
+        for itemID in pairs(flagged) do
+            print(PREFIX .. "  flagged itemID: " .. tostring(itemID))
+        end
+
+    elseif cmd == "debug" then
+        print(PREFIX .. "Bags scanned: " .. table.concat(GetBagIndices(), ", "))
+        local stacks = FindFlaggedStacks()
+        print(PREFIX .. #stacks .. " flagged stack(s) found in bags right now:")
+        for _, stack in ipairs(stacks) do
+            print(PREFIX .. ("  bag %d slot %d - itemID %s - %s"):format(stack.bag, stack.slot, tostring(stack.itemID), stack.link or "?"))
+        end
+
+    elseif cmd == "autosell" then
+        if rest == "on" then
+            db.autoSell = true
+            print(PREFIX .. "Auto-sell on vendor open: ON.")
+        elseif rest == "off" then
+            db.autoSell = false
+            print(PREFIX .. "Auto-sell on vendor open: OFF.")
+        else
+            print(ERR .. "Usage: /qv autosell on|off")
+        end
+
+    elseif cmd == "profile" then
+        local sub, subrest = rest:match("^(%S*)%s*(.-)$")
+        sub = (sub or ""):lower()
+        if sub == "" or sub == "list" then
+            print(PREFIX .. "Current profile: " .. GetActiveProfileName())
+            print(PREFIX .. "All profiles: " .. table.concat(GetProfileNames(), ", "))
+            print(PREFIX .. "Default for new characters: " .. rootDB.defaultProfile)
+            for charKey, profileName in pairs(rootDB.charProfile) do
+                print(PREFIX .. ("  %s -> %s"):format(charKey, profileName))
+            end
+        elseif sub == "switch" or sub == "new" then
+            if subrest == "" then
+                print(ERR .. "Usage: /qv profile switch <name>")
+            else
+                SwitchProfile(subrest)
+                print(PREFIX .. "Switched to profile '" .. subrest .. "'.")
+            end
+        elseif sub == "delete" then
+            local name = GetActiveProfileName()
+            local ok, err = DeleteProfile(name)
+            if ok then
+                print(PREFIX .. ("Deleted '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
+            else
+                print(ERR .. "Couldn't delete - " .. err .. ".")
+            end
+        elseif sub == "default" then
+            rootDB.defaultProfile = GetActiveProfileName()
+            print(PREFIX .. "'" .. GetActiveProfileName() .. "' is now the default for new characters.")
+        elseif sub == "assign" then
+            local charName, profileName = subrest:match("^(%S+)%s+(%S+)$")
+            if not charName then
+                print(ERR .. "Usage: /qv profile assign <CharName[-Realm]> <ProfileName>")
+            else
+                local name, realm = charName:match("^(.-)-(.+)$")
+                local charKey = (name and realm) and CharKey(name, realm) or CharKey(charName, nil)
+                AssignProfileToCharacter(charKey, profileName)
+                print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, profileName,
+                    charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
+            end
+        else
+            print(ERR .. "Usage: /qv profile [list | switch <name> | delete | default | assign <char[-realm]> <profile>]")
+        end
+
+    elseif cmd == "options" or cmd == "config" then
+        AHQuickVendor_OpenOptions()
+
+    else
+        print(PREFIX .. "Commands: /qv sell | clear | flagged | debug | autosell on|off | profile [...] | options")
+        print(PREFIX .. "Hover any item and press your flag keybind (default DELETE) to flag/unflag it to vendor.")
+        print(PREFIX .. "/qv profile lets you create/switch/delete profiles and assign one to any character, even ones not logged in.")
+    end
+end

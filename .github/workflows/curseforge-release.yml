@@ -28,7 +28,7 @@ jobs:
       - name: Package addon
         run: |
           mkdir -p dist/AHQuickPost
-          cp AHQuickPost.lua AHQuickPost.toc AHQuickMail.lua Bindings.xml dist/AHQuickPost/
+          cp AHQuickPost.lua AHQuickPost.toc AHQuickMail.lua AHQuickVendor.lua Bindings.xml dist/AHQuickPost/
           cd dist
           zip -r "AHQuickPost-${{ github.ref_name }}.zip" AHQuickPost
 

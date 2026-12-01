@@ -1,7 +1,8 @@
 # AH QuickPost
 
-Two independent features in one addon: quick Auction House posting, and
-quick mailing of flagged items to an alt. Neither depends on the other.
+Three independent features in one addon: quick Auction House posting, quick
+mailing of flagged items to an alt, and quick-vendoring of flagged items.
+None of the three depends on any other.
 
 ## AH QuickPost (Auction House)
 
@@ -37,6 +38,11 @@ standalone - no other addon required.
   character to the same profile name while playing it. Characters sharing a
   profile share its settings live: change the duration on one and every
   character on that profile sees the change immediately.
+- **Save Settings** button at the bottom of the panel: everything above
+  already saves the instant you set it, but this gives an explicit,
+  visible confirmation (and force-commits anything still sitting in a text
+  box you haven't tabbed out of) - the same button exists in all three
+  panels.
 
 Requirements: none. [Auctionator](https://www.curseforge.com/wow/addons/auctionator)
 and/or [Auctioneer (Auc-Advanced)](https://www.curseforge.com/wow/addons/auctioneer)
@@ -70,11 +76,13 @@ them off to whichever alt you use as a bank or auction character.
   stored by item ID (not bag slot), so they survive inventory shuffling and
   cover anything you pick up later too - and they persist across sessions
   until you unflag them.
-- Flagged items get a small gold dot on their bag slot (best-effort - works
-  on Blizzard's default bag buttons and any bag addon that still reuses
-  Blizzard's button code/mixins) plus a "Flagged for Mail" tooltip line,
-  which works regardless of bag addon since there's no way to hook a fully
-  custom bag UI's icon drawing.
+- Flagged items get a small gold dot in the bottom-right corner of their bag
+  slot (best-effort - works on Blizzard's default bag buttons and any bag
+  addon that still reuses Blizzard's button code/mixins) plus a gold
+  "Flagged for Mail" tooltip line, which works regardless of bag addon
+  since there's no way to hook a fully custom bag UI's icon drawing. AH
+  QuickVendor's flag (below) uses a different corner and color, so an item
+  flagged for both shows both dots at once without overlapping.
 - Opening the Send Mail tab at a mailbox shows a small "AH QuickMail" panel
   next to it with a live flagged-item count and a **Fill Mail** button, which
   attaches flagged items to the message - one stack per attachment slot,
@@ -112,3 +120,47 @@ them off to whichever alt you use as a bank or auction character.
 - `/qm options` - open the Options panel.
 
 `/ahqm` also works as an alias for `/qm`.
+
+## AH QuickVendor (auto-selling junk to a vendor)
+
+Flag items anywhere - soulbound junk you can't mail, or anything else you've
+decided isn't worth mailing or auctioning - then sell them all to a vendor
+automatically the moment you open one, or on demand.
+
+- Hover any item and press a key (default `DELETE`) to flag or unflag it for
+  vendoring. Works anywhere, not just at a vendor. Flags are per-character,
+  stored by item ID (not bag slot), same as AH QuickMail's flags, and
+  persist across sessions until you unflag them.
+- Flagged items get a small red dot in the bottom-left corner of their bag
+  slot (same best-effort/compatibility caveats as AH QuickMail's gold dot)
+  plus an orange-red "Flagged to Vendor" tooltip line - a different corner
+  and color from AH QuickMail's flag, so it's visually obvious which flag
+  (or both) applies to an item at a glance.
+- **Auto-sell**: on by default. The instant you open any vendor, every
+  flagged item sells automatically - no extra click needed. Turn it off in
+  the Options panel (or `/qv autosell off`) if you'd rather trigger selling
+  yourself.
+- Opening a vendor also shows a small "AH QuickVendor" panel next to it with
+  a live flagged-item count and a **Sell Flagged Items** button, for
+  whenever auto-sell is off, or you flagged something new while the vendor
+  window was already open.
+- **Profiles**: the auto-sell setting lives in a named profile, its own
+  independent system from the other two features' profiles (same idea, no
+  shared data). Switch, create, delete, and assign profiles to any
+  character from this same Options panel.
+
+### Commands
+
+- `/qv sell` - same as the Sell Flagged Items button (must be at a vendor).
+- `/qv clear` - clear all vendor flags on this character.
+- `/qv flagged` - print how many items are currently flagged (and their item IDs).
+- `/qv debug` - print which bags get scanned and exactly what Sell Flagged finds right now.
+- `/qv autosell on|off` - turn auto-sell-on-vendor-open on or off.
+- `/qv profile` or `/qv profile list` - show the current profile, all profiles, the default, and every character's assignment.
+- `/qv profile switch <name>` - switch this character to a profile (creating it if new).
+- `/qv profile delete` - delete the current profile (refuses if it's the only one).
+- `/qv profile default` - mark the current profile as the default for brand-new characters.
+- `/qv profile assign <CharName[-Realm]> <ProfileName>` - put any character (even one not logged in) onto a profile.
+- `/qv options` - open the Options panel.
+
+`/ahqv` also works as an alias for `/qv`.
