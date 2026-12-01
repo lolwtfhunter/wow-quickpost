@@ -104,6 +104,20 @@ them, per the no-cross-dependency rule below) with the same shape:
   `/reload`. If you ever add a new top-level `local db = ...` anywhere in
   any of the three files, you'll break this (it'd shadow the upvalue
   instead of reassigning it) - don't.
+- The Profiles section's UI is a Blizzard `UIDropDownMenuTemplate` dropdown
+  (`UIDropDownMenu_Initialize`/`_SetText`/`_CreateInfo`/`_AddButton`) that
+  lists `GetProfileNames()` and calls `SwitchProfile` on selection, plus a
+  row of plain buttons (New/Rename/Delete/Make Default/Assign to
+  Character) that each open a `StaticPopupDialogs` entry (editbox or
+  confirm-only) instead of a permanent inline text box - this is what
+  keeps the panel to one dropdown + one button row rather than a sprawl of
+  always-visible controls. The three files' dropdown frames and
+  `StaticPopupDialogs` keys are all prefixed per-module
+  (`AHQuickPostProfileDropdown`/`AHQUICKPOST_*_PROFILE`, `AHQuickMail...`,
+  `AHQuickVendor...`) since both namespaces are global and would otherwise
+  collide. The dialogs are registered inside `BuildProfileSection` itself
+  (not at file scope) specifically so their `OnAccept`/`OnShow` handlers
+  can close over `notifyChanged`/`Refresh` directly.
 - Every settings panel also has a "Save Settings" button at the bottom.
   It's not load-bearing - every setting already writes to `db` the instant
   it's set (click, Enter, or tab-away) - it exists only to force-commit

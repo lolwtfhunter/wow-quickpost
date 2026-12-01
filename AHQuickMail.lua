@@ -100,6 +100,33 @@ local function DeleteProfile(profileName)
     return true
 end
 
+-- See AHQuickPost.lua's RenameProfile - same logic, own copy.
+local function RenameProfile(oldName, newName)
+    if not rootDB.profiles[oldName] then
+        return false, "no such profile"
+    end
+    if not newName or newName == "" then
+        return false, "new name can't be empty"
+    end
+    if newName == oldName then
+        return true
+    end
+    if rootDB.profiles[newName] then
+        return false, "a profile named '" .. newName .. "' already exists"
+    end
+    rootDB.profiles[newName] = rootDB.profiles[oldName]
+    rootDB.profiles[oldName] = nil
+    if rootDB.defaultProfile == oldName then
+        rootDB.defaultProfile = newName
+    end
+    for charKey, assigned in pairs(rootDB.charProfile) do
+        if assigned == oldName then
+            rootDB.charProfile[charKey] = newName
+        end
+    end
+    return true
+end
+
 AHQuickMailCharDB = AHQuickMailCharDB or {}      -- per-character: which item IDs are flagged to mail
 AHQuickMailCharDB.flagged = AHQuickMailCharDB.flagged or {}
 local flagged = AHQuickMailCharDB.flagged
@@ -511,111 +538,88 @@ local function AddHelpText(panel, anchorTo, text, hoverOwner)
     return help
 end
 
+-- Thin horizontal rule used to visually separate panel sections (own copy,
+-- not shared, same reasoning as AddHelpText above).
+local function AddSeparator(panel, anchorTo, yOffset)
+    local sep = panel:CreateTexture(nil, "ARTWORK")
+    sep:SetColorTexture(1, 1, 1, 0.12)
+    sep:SetSize(520, 1)
+    sep:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, yOffset or -16)
+    return sep
+end
+
 -- ---------------------------------------------------------------------------
 -- Profiles section (own independent system - see the comment above
--- rootDB.profiles at the top of this file for why it's separate from AH
--- QuickPost's). Switch this character's profile, create new ones, mark
--- one default, delete the current one, and assign a profile to any
--- character by name - including one not currently logged in.
+-- rootDB.profiles at the top of this file). A dropdown lists every
+-- existing profile and switches this character to whichever one is
+-- picked; the row of buttons below it create, rename, or delete profiles,
+-- mark one default, and assign the selected profile to any character by
+-- name - including one not currently logged in. Anything needing typed
+-- input uses a small popup dialog instead of a permanent text box.
 -- ---------------------------------------------------------------------------
 local function BuildProfileSection(panel, anchorTo, notifyChanged)
     local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -28)
-    label:SetText("Profile (this character):")
+    label:SetText("Profile:")
 
-    local switchButtons = {}
-    local newNameBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-    newNameBox:SetSize(130, 24)
-    newNameBox:SetAutoFocus(false)
+    local dropdown = CreateFrame("Frame", "AHQuickMailProfileDropdown", panel, "UIDropDownMenuTemplate")
+    dropdown:SetPoint("LEFT", label, "RIGHT", 2, -2)
+    UIDropDownMenu_SetWidth(dropdown, 160)
 
-    local createButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    createButton:SetSize(70, 24)
-    createButton:SetText("Create")
+    local defaultTag = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    defaultTag:SetPoint("LEFT", dropdown, "RIGHT", -6, 2)
 
-    local defaultButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    defaultButton:SetSize(280, 24)
+    local newButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    newButton:SetSize(64, 22)
+    newButton:SetText("New...")
+    newButton:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -12)
+
+    local renameButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    renameButton:SetSize(80, 22)
+    renameButton:SetText("Rename...")
+    renameButton:SetPoint("LEFT", newButton, "RIGHT", 6, 0)
 
     local deleteButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    deleteButton:SetSize(140, 24)
-    deleteButton:SetText("Delete This Profile")
+    deleteButton:SetSize(64, 22)
+    deleteButton:SetText("Delete")
+    deleteButton:SetPoint("LEFT", renameButton, "RIGHT", 6, 0)
 
-    local charLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    charLabel:SetText("Assign profile to character:")
-
-    local charNameBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-    charNameBox:SetSize(150, 24)
-    charNameBox:SetAutoFocus(false)
-
-    local assignTargetIndex = 1
-    local assignCycleButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    assignCycleButton:SetSize(110, 24)
+    local defaultButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    defaultButton:SetSize(100, 22)
+    defaultButton:SetText("Make Default")
+    defaultButton:SetPoint("LEFT", deleteButton, "RIGHT", 6, 0)
 
     local assignButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    assignButton:SetSize(70, 24)
-    assignButton:SetText("Assign")
+    assignButton:SetSize(150, 22)
+    assignButton:SetText("Assign to Character...")
+    assignButton:SetPoint("LEFT", defaultButton, "RIGHT", 6, 0)
+
+    local switchHelp = AddHelpText(panel, newButton,
+        "The default recipient below belongs to the selected profile. Characters sharing a profile share that recipient live - change it on one and every character on it sees the change immediately.",
+        nil)
 
     local charListText = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    charListText:SetPoint("TOPLEFT", switchHelp, "BOTTOMLEFT", 0, -10)
     charListText:SetWidth(520)
     charListText:SetJustifyH("LEFT")
 
-    local Refresh
-
-    local switchHelp = AddHelpText(panel, label,
-        "The default recipient below belongs to this profile. Characters sharing a profile share that recipient live - change it on one and every character on it sees the change immediately. Type a name and click Create to make (and switch to) a new one.",
-        label)
-
-    defaultButton:SetPoint("TOPLEFT", switchHelp, "BOTTOMLEFT", 0, -10)
-    deleteButton:SetPoint("LEFT", defaultButton, "RIGHT", 10, 0)
-    local defaultHelp = AddHelpText(panel, defaultButton,
-        "A brand-new character (one that's never opened this addon before) starts on whichever profile is marked default.",
-        defaultButton)
-
-    charLabel:SetPoint("TOPLEFT", defaultHelp, "BOTTOMLEFT", 0, -28)
-    charNameBox:SetPoint("LEFT", charLabel, "RIGHT", 12, 0)
-    assignCycleButton:SetPoint("LEFT", charNameBox, "RIGHT", 8, 0)
-    assignButton:SetPoint("LEFT", assignCycleButton, "RIGHT", 8, 0)
-    local charHelp = AddHelpText(panel, charLabel,
-        "Puts any character - even one you're not logged into right now - onto the profile named on the button, so one recipient can cover several sending characters without visiting each one. Omit the realm to use this character's own realm.",
-        charLabel)
-
-    charListText:SetPoint("TOPLEFT", charHelp, "BOTTOMLEFT", 0, -16)
-
-    Refresh = function()
-        for _, b in ipairs(switchButtons) do b:Hide() end
-        wipe(switchButtons)
-
-        local names = GetProfileNames()
+    local Refresh = function()
         local active = GetActiveProfileName()
-        local prevAnchor = label
-        for i, name in ipairs(names) do
-            local btn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-            btn:SetSize(math.max(70, #name * 7 + 24), 24)
-            if i == 1 then
-                btn:SetPoint("LEFT", label, "RIGHT", 12, 0)
-            else
-                btn:SetPoint("LEFT", prevAnchor, "RIGHT", 6, 0)
+        UIDropDownMenu_Initialize(dropdown, function()
+            for _, name in ipairs(GetProfileNames()) do
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = name
+                info.checked = (name == active)
+                info.func = function()
+                    SwitchProfile(name)
+                    if notifyChanged then notifyChanged() end
+                end
+                UIDropDownMenu_AddButton(info)
             end
-            btn:SetText(name)
-            btn:SetScript("OnClick", function()
-                SwitchProfile(name)
-                if notifyChanged then notifyChanged() end
-            end)
-            if name == active then btn:LockHighlight() else btn:UnlockHighlight() end
-            prevAnchor = btn
-            table.insert(switchButtons, btn)
-        end
-
-        newNameBox:ClearAllPoints()
-        newNameBox:SetPoint("LEFT", prevAnchor, "RIGHT", 10, 0)
-        createButton:ClearAllPoints()
-        createButton:SetPoint("LEFT", newNameBox, "RIGHT", 4, 0)
-
-        local assignNames = GetProfileNames()
-        if assignTargetIndex > #assignNames then assignTargetIndex = 1 end
-        assignCycleButton:SetText(assignNames[assignTargetIndex] or active)
-
-        defaultButton:SetText(("Set '%s' as Default for New Characters"):format(active or "?"))
-        if deleteButton.SetEnabled then deleteButton:SetEnabled(#names > 1) end
+        end)
+        UIDropDownMenu_SetText(dropdown, active)
+        defaultTag:SetText(active == rootDB.defaultProfile and "|cff33ff99(default)|r" or "")
+        if deleteButton.SetEnabled then deleteButton:SetEnabled(#GetProfileNames() > 1) end
 
         local lines = {}
         local keys = {}
@@ -627,62 +631,110 @@ local function BuildProfileSection(panel, anchorTo, notifyChanged)
         charListText:SetText("Known characters:\n" .. (#lines > 0 and table.concat(lines, "\n") or "  (none yet)"))
     end
 
-    newNameBox:SetScript("OnEnterPressed", function(self)
-        local name = self:GetText()
-        if name and name ~= "" then
-            SwitchProfile(name)
-            self:SetText("")
-            self:ClearFocus()
-            if notifyChanged then notifyChanged() end
-        end
-    end)
-    createButton:SetScript("OnClick", function()
-        local name = newNameBox:GetText()
-        if name and name ~= "" then
-            SwitchProfile(name)
-            newNameBox:SetText("")
-            if notifyChanged then notifyChanged() end
-        end
-    end)
+    StaticPopupDialogs["AHQUICKMAIL_NEW_PROFILE"] = {
+        text = "New profile name:",
+        button1 = "Create",
+        button2 = "Cancel",
+        hasEditBox = true,
+        maxLetters = 32,
+        OnShow = function(self) self.editBox:SetText(""); self.editBox:SetFocus() end,
+        OnAccept = function(self)
+            local name = self.editBox:GetText()
+            if name and name ~= "" then
+                SwitchProfile(name)
+                print(PREFIX .. "Created and switched to profile '" .. name .. "'.")
+                if notifyChanged then notifyChanged() end
+            end
+        end,
+        EditBoxOnEnterPressed = function(self) self:GetParent().button1:Click() end,
+        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    StaticPopupDialogs["AHQUICKMAIL_RENAME_PROFILE"] = {
+        text = "Rename profile '%s' to:",
+        button1 = "Rename",
+        button2 = "Cancel",
+        hasEditBox = true,
+        maxLetters = 32,
+        OnShow = function(self, data)
+            self.editBox:SetText(data or "")
+            self.editBox:HighlightText()
+            self.editBox:SetFocus()
+        end,
+        OnAccept = function(self, data)
+            local oldName = data or GetActiveProfileName()
+            local newName = self.editBox:GetText()
+            local ok, err = RenameProfile(oldName, newName)
+            if ok then
+                print(PREFIX .. ("Renamed profile '%s' to '%s'."):format(oldName, newName))
+                if notifyChanged then notifyChanged() end
+            else
+                print(ERR .. "Couldn't rename - " .. (err or "unknown error") .. ".")
+            end
+        end,
+        EditBoxOnEnterPressed = function(self) self:GetParent().button1:Click() end,
+        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    StaticPopupDialogs["AHQUICKMAIL_DELETE_PROFILE"] = {
+        text = "Delete profile '%s'? Any character on it falls back to the default profile.",
+        button1 = "Delete",
+        button2 = "Cancel",
+        OnAccept = function(self, data)
+            local name = data or GetActiveProfileName()
+            local ok, err = DeleteProfile(name)
+            if ok then
+                print(PREFIX .. ("Deleted profile '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
+                if notifyChanged then notifyChanged() end
+            else
+                print(ERR .. "Couldn't delete this profile - " .. err .. ".")
+            end
+        end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    StaticPopupDialogs["AHQUICKMAIL_ASSIGN_PROFILE"] = {
+        text = "Assign profile '%s' to character (Name or Name-Realm):",
+        button1 = "Assign",
+        button2 = "Cancel",
+        hasEditBox = true,
+        maxLetters = 48,
+        OnShow = function(self) self.editBox:SetText(""); self.editBox:SetFocus() end,
+        OnAccept = function(self, data)
+            local profileName = data or GetActiveProfileName()
+            local typed = self.editBox:GetText()
+            if typed and typed ~= "" then
+                local name, realm = typed:match("^(.-)-(.+)$")
+                local charKey = (name and realm) and CharKey(name, realm) or CharKey(typed, nil)
+                AssignProfileToCharacter(charKey, profileName)
+                print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, profileName,
+                    charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
+                if notifyChanged then notifyChanged() end
+            end
+        end,
+        EditBoxOnEnterPressed = function(self) self:GetParent().button1:Click() end,
+        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
 
+    newButton:SetScript("OnClick", function()
+        StaticPopup_Show("AHQUICKMAIL_NEW_PROFILE")
+    end)
+    renameButton:SetScript("OnClick", function()
+        local name = GetActiveProfileName()
+        StaticPopup_Show("AHQUICKMAIL_RENAME_PROFILE", name, nil, name)
+    end)
+    deleteButton:SetScript("OnClick", function()
+        local name = GetActiveProfileName()
+        StaticPopup_Show("AHQUICKMAIL_DELETE_PROFILE", name, nil, name)
+    end)
     defaultButton:SetScript("OnClick", function()
         rootDB.defaultProfile = GetActiveProfileName()
         print(PREFIX .. ("'%s' is now the default profile for new characters."):format(GetActiveProfileName()))
         Refresh()
     end)
-
-    deleteButton:SetScript("OnClick", function()
-        local name = GetActiveProfileName()
-        local ok, err = DeleteProfile(name)
-        if ok then
-            print(PREFIX .. ("Deleted profile '%s'. This character is now on '%s'."):format(name, GetActiveProfileName()))
-            if notifyChanged then notifyChanged() end
-        else
-            print(ERR .. "Couldn't delete this profile - " .. err .. ".")
-        end
-    end)
-
-    assignCycleButton:SetScript("OnClick", function()
-        local names = GetProfileNames()
-        assignTargetIndex = (assignTargetIndex % #names) + 1
-        assignCycleButton:SetText(names[assignTargetIndex])
-    end)
-
     assignButton:SetScript("OnClick", function()
-        local typed = charNameBox:GetText()
-        if not typed or typed == "" then
-            print(ERR .. "Type a character name first.")
-            return
-        end
-        local name, realm = typed:match("^(.-)-(.+)$")
-        local charKey = (name and realm) and CharKey(name, realm) or CharKey(typed, nil)
-        local names = GetProfileNames()
-        local targetProfile = names[assignTargetIndex] or GetActiveProfileName()
-        AssignProfileToCharacter(charKey, targetProfile)
-        print(PREFIX .. ("Assigned %s to profile '%s'.%s"):format(charKey, targetProfile,
-            charKey == myCharKey and " Applied immediately." or " Takes effect next time that character logs in."))
-        charNameBox:SetText("")
-        if notifyChanged then notifyChanged() end
+        local name = GetActiveProfileName()
+        StaticPopup_Show("AHQUICKMAIL_ASSIGN_PROFILE", name, nil, name)
     end)
 
     Refresh()
@@ -714,8 +766,10 @@ local function BuildOptionsPanel()
         if RefreshAll then RefreshAll() end
     end)
 
+    local profileSep = AddSeparator(panel, profileListText)
+
     local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    keyLabel:SetPoint("TOPLEFT", profileListText, "BOTTOMLEFT", 0, -24)
+    keyLabel:SetPoint("TOPLEFT", profileSep, "BOTTOMLEFT", 0, -16)
     keyLabel:SetText("Flag key:")
 
     local keyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
@@ -792,9 +846,11 @@ local function BuildOptionsPanel()
     keyHelp:SetJustifyH("LEFT")
     keyHelp:SetText("Works anywhere, not just at a mailbox - flag items as you loot or gather them.")
 
+    local keySep = AddSeparator(panel, keyHelp)
+
     -- Default recipient
     local recipientLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    recipientLabel:SetPoint("TOPLEFT", keyHelp, "BOTTOMLEFT", 0, -28)
+    recipientLabel:SetPoint("TOPLEFT", keySep, "BOTTOMLEFT", 0, -16)
     recipientLabel:SetText("Default recipient:")
 
     -- Same name autocomplete/validation as Blizzard's own Send Mail
@@ -836,8 +892,10 @@ local function BuildOptionsPanel()
     recipientHelp:SetJustifyH("LEFT")
     recipientHelp:SetText("Supports the same name autocomplete as the Send Mail recipient box. Auto-filled into that box whenever it's empty - type over it at the mailbox for a one-off recipient without changing this default.")
 
+    local recipientSep = AddSeparator(panel, recipientHelp)
+
     local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    flaggedLabel:SetPoint("TOPLEFT", recipientHelp, "BOTTOMLEFT", 0, -28)
+    flaggedLabel:SetPoint("TOPLEFT", recipientSep, "BOTTOMLEFT", 0, -16)
     flaggedLabel:SetText(("Flagged items: %d"):format(CountFlagged())) -- set now, not just on OnShow, so its height is correct from the first layout pass
 
     local clearAllButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
