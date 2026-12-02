@@ -2,8 +2,8 @@
 ## IconTexture: Interface\Icons\INV_Misc_PocketWatch_01
 ## Title: AH QuickPost
 ## Notes: Hover an item at the Auction House and press a key to post it instantly - standalone, with a built-in live price scan, or using Auctionator/Auctioneer's price data if either is installed. Also includes AH QuickMail (flag items anywhere, then mail them all to an alt in one click) and AH QuickVendor (flag items anywhere, then auto-sell them to a vendor). All three share one profile system - set up a profile once and apply it to as many characters as you like.
-## Author: You
-## Version: 2.9
+## Author: biggsir
+## Version: 2.10
 ## SavedVariables: AHQuickProfilesDB
 ## SavedVariables: AHQuickPostDB
 ## SavedVariables: AHQuickMailDB
