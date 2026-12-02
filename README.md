@@ -13,6 +13,14 @@ all at once, for this character or any other you assign it to.
 > SavedVariable for profiles. A plain `/reload` may not fully pick it up -
 > do a full relog (exit to character select, or restart the client) once
 > after updating.
+>
+> **Updating from 2.6 or earlier?** A shared profile's settings (duration/
+> undercut, mail recipient, auto-sell) now correctly follow you to every
+> character on that profile - previously, switching to a different
+> character on the same profile could show that profile's name correctly
+> but its settings as blank/default instead of what you'd actually
+> configured. Do one full relog per character after updating to pick up
+> the fix cleanly.
 
 ## AH QuickPost (Auction House)
 
