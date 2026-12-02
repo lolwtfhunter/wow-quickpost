@@ -636,12 +636,25 @@ local function BuildOptionsPanel()
     -- suggestion) - SetScript would silently replace that handler instead
     -- of running alongside it, which could leave a selection uncommitted
     -- and explain the default recipient not sticking after a reload.
+    -- Guarded against committing blank, same as the Save button below and
+    -- as undercutBox's own n>0 guard in AHQuickPost.lua: without this, any
+    -- momentary empty text here - a stray focus-loss, AutoCompleteEditBox-
+    -- Template's own internal SetText("") calls, anything - silently wipes
+    -- a previously-set recipient for every character sharing this profile.
+    -- This was the actual cause of the recipient (and only the recipient -
+    -- undercutBox was already guarded) resetting to blank after saving.
     recipientBox:HookScript("OnEnterPressed", function(self)
-        db.recipient = self:GetText()
+        local text = self:GetText()
+        if text ~= "" then
+            db.recipient = text
+        end
         self:ClearFocus()
     end)
     recipientBox:HookScript("OnEditFocusLost", function(self)
-        db.recipient = self:GetText()
+        local text = self:GetText()
+        if text ~= "" then
+            db.recipient = text
+        end
     end)
     -- Also commit on every keystroke (not just Enter/tab-away/Save): if
     -- the user types a new recipient and then switches characters
@@ -650,7 +663,10 @@ local function BuildOptionsPanel()
     -- saved - and what every other character on this profile saw - was
     -- silently the OLD recipient.
     recipientBox:HookScript("OnTextChanged", function(self)
-        db.recipient = self:GetText()
+        local text = self:GetText()
+        if text ~= "" then
+            db.recipient = text
+        end
     end)
 
     local recipientHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
