@@ -1,13 +1,15 @@
 # AH QuickPost
 
-Three independent features in one addon: quick Auction House posting, quick
-mailing of flagged items to an alt, and quick-vendoring of flagged items.
-None of the three depends on any other, though they do share one thing:
-**profiles**. Create a profile in any one of the three Options panels (or
-`/qp`/`/qm`/`/qv profile switch <name>`) and it's immediately selectable in
-the other two as well - a single "Main" profile can cover your posting
-duration/undercut, your mail recipient, and your vendor auto-sell setting
-all at once, for this character or any other you assign it to.
+Four independent features in one addon: quick Auction House posting, quick
+mailing of flagged items to an alt, quick-vendoring of flagged items, and a
+quiet tooltip hint when something in your bags isn't worth keeping. None of
+the four depends on any other, though they do share one thing: **profiles**.
+Create a profile in any one of the Options panels (or `/qp`/`/qm`/`/qv`/`/qs
+profile switch <name>`) and it's immediately selectable in the others as
+well - a single "Main" profile can cover your posting duration/undercut,
+your mail recipient, your vendor auto-sell setting, and whether tooltip
+suggestions are on, all at once, for this character or any other you
+assign it to.
 
 > **Updating from an older version?** This version adds a new shared
 > SavedVariable for profiles. A plain `/reload` may not fully pick it up -
@@ -213,3 +215,43 @@ automatically the moment you open one, or on demand.
 - `/qv options` - open the Options panel.
 
 `/ahqv` also works as an alias for `/qv`.
+
+## AH QuickSuggest (is this worth keeping?)
+
+A quiet, tooltip-only hint on gear sitting in your own bags that isn't a
+useful upgrade over what you already have equipped - never a vendor's
+stock, an Auction House listing, or anyone else's gear, only items you
+actually own right now.
+
+- Hover any weapon or armor piece in your bags. If it's not a useful
+  upgrade over what's in the matching slot(s), one extra tooltip line
+  appears below the item's own text, with a small icon and its own color
+  so it reads as a separate note, not part of the item itself:
+  - **Soulbound** gear that isn't an upgrade suggests vendoring it (and
+    names your AH QuickVendor flag key, if one's bound) - it can't be
+    posted to the Auction House anyway.
+  - **Unbound/sellable** gear that isn't an upgrade suggests the Auction
+    House instead - it's worth more there than at a vendor.
+- "Useful upgrade" is a heuristic, not a guarantee: item level, plus a
+  stat comparison weighted toward whichever of Intellect vs.
+  Strength/Agility your *own currently equipped gear* already favors (no
+  class/spec lookup - it reads your actual itemization instead, which
+  works for hybrid classes too), plus a check that the item's armor
+  material actually matches what you wear. It deliberately leaves a
+  margin for close calls/sidegrades rather than flagging them - always
+  worth a second look before selling something valuable, especially a
+  trinket/proc effect the stat math can't see.
+- Purely informational - it never flags or sells anything itself. You
+  still use AH QuickMail's/QuickVendor's own flag keys, or AH QuickPost's
+  post key at the Auction House, to actually act on it.
+- An item already flagged for mail or vendor doesn't get a suggestion too
+  - it's already been decided.
+- **Profiles**: the on/off toggle lives in a named profile - the same
+  shared profile list as the other three panels.
+
+### Commands
+
+- `/qs on` / `/qs off` - turn tooltip suggestions on or off for the current profile.
+- `/qs options` - open the Options panel.
+
+`/ahqs` also works as an alias for `/qs`.

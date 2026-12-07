@@ -489,6 +489,97 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
+## AH QuickSuggest (v2.12): tooltip upgrade hints, no class/spec API dependency
+
+Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
+own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
+QuickPost's category, own `/qs` slash command) - the only genuinely new
+piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
+
+- **Scope is deliberately narrow: equippable gear in your own bags only.**
+  No junk-quality auto-flagging, no trade goods/consumables - the user
+  explicitly chose "gear only" over "gear + obvious junk" when asked.
+  Non-bag contexts (vendor stock, AH listings, trade window, inspecting
+  someone else) are excluded by construction: the tooltip hook requires
+  finding the hovered itemID in `GetBagIndices()` first (`FindOwnedBagSlot`)
+  before doing anything else, which also conveniently gives a real bag/slot
+  for the per-instance bind check below.
+- **No class or spec API is used anywhere in this heuristic - intentional,
+  not a shortcut.** `GetSpecialization`/`GetSpecializationInfo`-style APIs
+  are MoP+ and this client's actual era/API surface is uncertain (see "Local
+  dev/test setup" above - modern `C_AuctionHouse`/`TooltipDataProcessor`
+  exist, but that doesn't guarantee spec APIs do). Instead, `GetMyGearProfile()`
+  reads the player's *actual currently-equipped gear* to infer both:
+  - **Stat focus** (`myFocus`, "int" or "phys"): sums Intellect vs.
+    Strength+Agility across every equipped stat-bearing slot via
+    `GetItemStats`; whichever total is higher wins. This also correctly
+    handles hybrid classes (Paladin/Druid/Shaman/DK) without ever needing
+    to know their spec - a Protection Paladin's gear already favors
+    Strength, a Holy Paladin's already favors Intellect.
+  - **Armor material** (`myArmorType`): the most common real armor
+    subclass (Cloth/Leather/Mail/Plate - `REAL_ARMOR_SUBCLASSES`) across
+    the 8 "set" armor slots only (not rings/trinkets/cloak/weapons, which
+    are often a different or no subclass even when correctly geared).
+  - Both are cached (`myGearCacheValid`) and only recomputed on
+    `PLAYER_EQUIPMENT_CHANGED`/`PLAYER_ENTERING_WORLD`, not on every
+    tooltip hover.
+  - If a brand-new character has nothing equipped yet, both come back
+    `nil` and every check downstream treats that as "not enough
+    information" (permissive - never blocks a suggestion on a false
+    negative, but also never fabricates one).
+- **Scoring (`ComputeItemScore`)**: item level (via
+  `C_Item.GetDetailedItemLevelInfo`, falling back to `GetItemInfo`'s basic
+  ilvl) plus a weighted sum of `GetItemStats` keys - primary stat
+  (whichever of INT/STR+AGI `myFocus` says) weight 2, secondary combat
+  stats (crit/haste/mastery/versatility/resilience/spirit/spell power/
+  attack power) weight 1, stamina weight 0.5, armor value weight 0.05.
+  These weights are hand-picked, not derived - if suggestions look wrong
+  in practice, tune `ComputeItemScore`'s weights or `UPGRADE_MARGIN`
+  (currently 0.92, i.e. an item must score below 92% of the equipped
+  item's score to count as "not useful") rather than redesigning the
+  approach. When `GetItemStats` returns nothing (or doesn't exist on this
+  client at all), every weighted term is 0 and the comparison silently
+  degrades to item-level-only - this is intentional, not a bug: it's the
+  same simpler heuristic depth the user could have chosen instead, arrived
+  at automatically whenever the fuller data isn't available, rather than
+  needing a separate code path for it.
+- **Multi-slot equip locs** (rings, trinkets, one-hand weapons that could
+  go main-hand or off-hand) compare the new item against the *worse* of
+  the filled candidate slots, since that's the one you'd actually replace.
+  An EMPTY candidate slot short-circuits to "useful, no suggestion" - never
+  worth comparing, filling an empty slot is always worth it.
+- **`EQUIP_LOC_SLOT_NAMES` resolves slot numbers via `GetInventorySlotInfo(name)`**
+  (Blizzard's own named-slot API), not hardcoded numeric slot IDs - an
+  equip loc whose named slot doesn't exist on some client flavor (e.g. no
+  separate ranged slot) just returns no candidate slots and that item type
+  is silently skipped, rather than guessing a wrong numeric ID.
+- **Soulbound detection uses per-instance `C_Item.IsBound` on the real
+  bag/slot ItemLocation, not `GetItemInfo`'s `bindType` field** -
+  `bindType` describes the item *type's* binding rule (e.g. "2" = Bind on
+  Equip) forever, even for a specific BoE item that's already bound from a
+  past equip-then-unequip. Only the per-instance `IsBound` check reflects
+  this item's actual current state. Falls back to `bindType == 1` (Bind on
+  Pickup only) if `C_Item.IsBound`/`ItemLocation` aren't available - that
+  fallback misses an already-bound-via-equip BoE item, documented as a
+  known gap rather than silently assumed correct.
+- Skips the suggestion entirely if the item is already flagged for mail or
+  vendor (`AHQuickShared.IsItemFlagged`) - already decided, no need to
+  pile on. This is the one point of contact with the other two modules'
+  data, read-only, same pattern as AH QuickMail/QuickVendor's own mutual
+  exclusion already uses `AHQuickShared` as the neutral go-between.
+- Tooltip line uses an inline icon escape sequence (`|TInterface\Icons\...|t`)
+  plus its own color per suggestion type (orange for vendor, blue for
+  Auction House) and is preceded by a blank `AddLine(" ")` - a deliberate
+  visual gap so it reads as a separate, distinctly-colored note rather
+  than blending into the item's own stat lines or (on an already-flagged
+  item, though those are mutually exclusive with this feature firing at
+  all) AH QuickMail's/QuickVendor's own "Flagged for..." lines.
+- **Don't forget the CurseForge packaging step** (see "CurseForge release
+  process" above) - adding this file as a fourth one was the exact mistake
+  that's bitten this project twice before; `AHQuickSuggest.lua` was added
+  to `.github/workflows/curseforge-release.yml`'s `cp` line in the same
+  change that added it to the `.toc`, specifically to not make it a third.
+
 ## Known UI/compatibility limits
 
 - The bag-slot flag overlays (a small gold dot for AH QuickMail, bottom-
