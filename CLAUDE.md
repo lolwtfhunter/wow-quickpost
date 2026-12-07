@@ -489,7 +489,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.14): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.15): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -614,6 +614,19 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   locally as normal, but hold off on `git tag`/`git push` of the tag (which
   triggers the CurseForge release pipeline) until they confirm. This is now
   saved as a cross-session feedback memory too, not just here.
+- **v2.15: brief callout text + a small brand icon.** The user asked for
+  the suggestion text to be terse (just the action - "Vendor it" or
+  "Auction House" - no "not an upgrade"/"not flagged yet" explanation) and
+  for a subtle mark showing the card is AH QuickPost's own, since other
+  addons attach similar boxes to tooltips. `isNonGear`-based wording
+  branching in `ShowSuggestCallout` was removed entirely (both paths now
+  produce identical, brief text - there's no longer a reason to
+  distinguish them at the text level). Added `brandIcon`, a small (12x12),
+  faded (`SetAlpha(0.55)`) texture of the addon's own icon
+  (`INV_Misc_PocketWatch_01`, matching the `.toc`'s `## IconTexture`) in
+  the card's top-right corner - `calloutText`'s right anchor moved from
+  the frame's own right edge to `brandIcon`'s left edge so the brief text
+  never runs under it.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

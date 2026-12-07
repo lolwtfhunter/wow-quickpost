@@ -226,12 +226,14 @@ else's gear, only items you actually own right now.
   If it qualifies (see below), a small bordered, colored card appears
   attached below the tooltip - not another line mixed into the item's own
   text, a clearly separate box so it's easy to spot at a glance even on a
-  tooltip other addons have already filled with their own info:
-  - **Soulbound** items suggest vendoring (and name your AH QuickVendor
-    flag key, if one's bound) - they can't be posted to the Auction House
+  tooltip other addons have already filled with their own info. Text is
+  deliberately brief, and a small faded icon in the corner marks it as AH
+  QuickPost's own:
+  - **Soulbound** items show "Vendor it" (and your AH QuickVendor flag
+    key, if one's bound) - they can't be posted to the Auction House
     anyway.
-  - **Unbound/sellable** items suggest the Auction House instead - it's
-    worth more there than at a vendor.
+  - **Unbound/sellable** items show "Auction House" instead - it's worth
+    more there than at a vendor.
 - **Equippable gear**: only suggested if it's not a useful upgrade over
   what's in the matching slot(s). "Useful upgrade" is a heuristic, not a
   guarantee: item level, plus a stat comparison weighted toward whichever

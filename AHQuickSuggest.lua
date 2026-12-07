@@ -398,9 +398,18 @@ local calloutIcon = suggestFrame:CreateTexture(nil, "ARTWORK")
 calloutIcon:SetSize(18, 18)
 calloutIcon:SetPoint("TOPLEFT", suggestFrame, "TOPLEFT", 7, -6)
 
+-- A small, faded addon icon in the opposite corner - not another label to
+-- read, just a quiet mark so it's clear at a glance which addon this card
+-- came from (several addons attach similar boxes to tooltips).
+local brandIcon = suggestFrame:CreateTexture(nil, "ARTWORK")
+brandIcon:SetSize(12, 12)
+brandIcon:SetPoint("TOPRIGHT", suggestFrame, "TOPRIGHT", -6, -6)
+brandIcon:SetTexture("Interface\\Icons\\INV_Misc_PocketWatch_01")
+brandIcon:SetAlpha(0.55)
+
 local calloutText = suggestFrame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
 calloutText:SetPoint("TOPLEFT", calloutIcon, "TOPRIGHT", 6, -1)
-calloutText:SetPoint("RIGHT", suggestFrame, "RIGHT", -7, 0)
+calloutText:SetPoint("RIGHT", brandIcon, "LEFT", -6, 0)
 calloutText:SetJustifyH("LEFT")
 calloutText:SetWordWrap(true)
 
@@ -408,25 +417,24 @@ local function HideSuggestCallout()
     suggestFrame:Hide()
 end
 
-local function ShowSuggestCallout(tooltip, isSoulbound, key, isNonGear)
+-- Text is deliberately terse - just the action, nothing about why (no
+-- "not an upgrade"/"not flagged yet" explanations) per the user's request
+-- to keep this brief.
+local function ShowSuggestCallout(tooltip, isSoulbound, key)
     suggestFrame:ClearAllPoints()
     suggestFrame:SetPoint("TOPLEFT", tooltip, "BOTTOMLEFT", 0, -3)
     suggestFrame:SetPoint("TOPRIGHT", tooltip, "BOTTOMRIGHT", 0, -3)
 
     if isSoulbound then
         calloutIcon:SetTexture("Interface\\Icons\\INV_Misc_Coin_02")
-        local label = isNonGear and "Soulbound - not flagged yet, vendor it%s."
-            or "Not an upgrade - soulbound, so vendor it%s."
-        calloutText:SetText(("|cffffd199" .. label .. "|r"):format(key and (" (" .. key .. ")") or ""))
+        calloutText:SetText(("|cffffd199Vendor it%s|r"):format(key and (" (" .. key .. ")") or ""))
         if suggestFrame.SetBackdropColor then
             suggestFrame:SetBackdropColor(0.3, 0.16, 0.02, 0.92)
             suggestFrame:SetBackdropBorderColor(1, 0.6, 0.15, 1)
         end
     else
         calloutIcon:SetTexture("Interface\\Icons\\INV_Misc_Gavel_01")
-        local label = isNonGear and "Not flagged yet - worth more at the Auction House than vendoring."
-            or "Not an upgrade - worth more at the Auction House than vendoring."
-        calloutText:SetText("|cffbfe6ff" .. label .. "|r")
+        calloutText:SetText("|cffbfe6ffAuction House|r")
         if suggestFrame.SetBackdropColor then
             suggestFrame:SetBackdropColor(0.03, 0.16, 0.3, 0.92)
             suggestFrame:SetBackdropBorderColor(0.3, 0.65, 1, 1)
@@ -470,7 +478,7 @@ local function OnTooltipItem(tooltip)
     if slotIDs then
         -- Real equippable gear - compare it against what's equipped.
         if not IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID) then return end
-        ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key, false)
+        ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key)
     else
         -- Non-gear (trade goods, consumables, junk, tabards, bags, etc.) -
         -- there's no "upgrade" concept here, just a nudge to flag it one way
@@ -480,7 +488,7 @@ local function OnTooltipItem(tooltip)
         -- flagging it either way).
         if itemClassID == QUEST_ITEM_CLASS_ID then return end
         if not sellPrice or sellPrice <= 0 then return end
-        ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key, true)
+        ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key)
     end
 end
 
@@ -512,7 +520,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Adds a quiet, bordered hint below the tooltip of items in your own bags that aren't already flagged for mail or vendor - vendor it if it's soulbound, or take it to the Auction House otherwise. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable.")
+    subtitle:SetText("Adds a quiet, bordered card below the tooltip of items in your own bags that aren't already flagged for mail or vendor - a brief 'Vendor it' or 'Auction House' note, with a small faded icon marking it as AH QuickPost's own. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable.")
 
     local profileListText, RefreshProfiles = AHQuickShared.BuildProfileSection(panel, subtitle,
         "AHQuickSuggestProfileDropdown", "AHQUICKSUGGEST", "AH QuickSuggest",
