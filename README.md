@@ -218,31 +218,33 @@ automatically the moment you open one, or on demand.
 
 ## AH QuickSuggest (is this worth keeping?)
 
-A quiet, tooltip-only hint on gear sitting in your own bags that isn't a
-useful upgrade over what you already have equipped - never a vendor's
-stock, an Auction House listing, or anyone else's gear, only items you
-actually own right now.
+A quiet hint on items sitting in your own bags that probably aren't worth
+keeping - never a vendor's stock, an Auction House listing, or anyone
+else's gear, only items you actually own right now.
 
-- Hover any weapon or armor piece in your bags. If it's not a useful
-  upgrade over what's in the matching slot(s), a small bordered, colored
-  card appears attached below the tooltip - not another line mixed into
-  the item's own text, a clearly separate box so it's easy to spot at a
-  glance even on a tooltip other addons have already filled with their own
-  info:
-  - **Soulbound** gear that isn't an upgrade suggests vendoring it (and
-    names your AH QuickVendor flag key, if one's bound) - it can't be
-    posted to the Auction House anyway.
-  - **Unbound/sellable** gear that isn't an upgrade suggests the Auction
-    House instead - it's worth more there than at a vendor.
-- "Useful upgrade" is a heuristic, not a guarantee: item level, plus a
-  stat comparison weighted toward whichever of Intellect vs.
-  Strength/Agility your *own currently equipped gear* already favors (no
-  class/spec lookup - it reads your actual itemization instead, which
-  works for hybrid classes too), plus a check that the item's armor
-  material actually matches what you wear. It deliberately leaves a
-  margin for close calls/sidegrades rather than flagging them - always
-  worth a second look before selling something valuable, especially a
-  trinket/proc effect the stat math can't see.
+- Hover anything in your bags that isn't already flagged for mail/vendor.
+  If it qualifies (see below), a small bordered, colored card appears
+  attached below the tooltip - not another line mixed into the item's own
+  text, a clearly separate box so it's easy to spot at a glance even on a
+  tooltip other addons have already filled with their own info:
+  - **Soulbound** items suggest vendoring (and name your AH QuickVendor
+    flag key, if one's bound) - they can't be posted to the Auction House
+    anyway.
+  - **Unbound/sellable** items suggest the Auction House instead - it's
+    worth more there than at a vendor.
+- **Equippable gear**: only suggested if it's not a useful upgrade over
+  what's in the matching slot(s). "Useful upgrade" is a heuristic, not a
+  guarantee: item level, plus a stat comparison weighted toward whichever
+  of Intellect vs. Strength/Agility your *own currently equipped gear*
+  already favors (no class/spec lookup - it reads your actual itemization
+  instead, which works for hybrid classes too), plus a check that the
+  item's armor material actually matches what you wear. It deliberately
+  leaves a margin for close calls/sidegrades rather than flagging them -
+  always worth a second look before selling something valuable, especially
+  a trinket/proc effect the stat math can't see.
+- **Everything else** (trade goods, consumables, junk, tabards, bags,
+  etc.): no "upgrade" concept applies, so it's suggested whenever it's
+  sellable and not already flagged. Quest items are always excluded.
 - Purely informational - it never flags or sells anything itself. You
   still use AH QuickMail's/QuickVendor's own flag keys, or AH QuickPost's
   post key at the Auction House, to actually act on it.

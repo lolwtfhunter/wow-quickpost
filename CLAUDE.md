@@ -489,7 +489,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.13): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.14): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -589,6 +589,31 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   BiS attach their own bordered box below the tooltip, but this is an
   independent implementation - own frame, own backdrop, own sizing, no
   shared code or technique copied from it.
+- **v2.14: added a second, independent suggestion path for non-gear
+  items.** The original feature only ever looked at equippable gear
+  (`GetCandidateSlotIDs(equipLoc)` returning something) - the user asked
+  for a nudge on everything else too (trade goods, consumables, junk,
+  tabards, bags, etc.), with the scope question asked explicitly: "any
+  sellable non-gear item not already flagged" (the most aggressive of three
+  offered options, not just grey junk). `OnTooltipItem` now branches on
+  whether `GetCandidateSlotIDs(equipLoc)` found real equip slots: if so,
+  the existing upgrade-heuristic path runs unchanged; if not, the new path
+  fires whenever `sellPrice > 0` and the item isn't already flagged (the
+  flagged-check already happens earlier in the function, shared by both
+  paths). One guardrail added regardless of the "aggressive" scope choice:
+  items with `itemClassID == QUEST_ITEM_CLASS_ID` are always excluded, even
+  if they have a nonzero sell price - it's never correct to suggest
+  vendoring/auctioning something that might still be needed for a quest.
+  `ShowSuggestCallout` takes a new `isNonGear` parameter purely to pick
+  different wording ("soulbound - not flagged yet, vendor it" vs. "not an
+  upgrade - soulbound, so vendor it") - same callout frame, same colors,
+  same bind-based vendor-vs-AH branching as the gear path.
+- **Release workflow note (per the user, after v2.13 shipped): do not tag
+  and push a version until the user has tested it in-game and explicitly
+  says to ship it.** Deploy to the live client addon folder and commit
+  locally as normal, but hold off on `git tag`/`git push` of the tag (which
+  triggers the CurseForge release pipeline) until they confirm. This is now
+  saved as a cross-session feedback memory too, not just here.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

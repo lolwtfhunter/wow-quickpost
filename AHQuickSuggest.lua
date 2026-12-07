@@ -1,15 +1,23 @@
 -- AH QuickSuggest: a lightweight, tooltip-only heads-up that an item sitting
 -- in your own bags probably isn't worth keeping - soulbound junk that should
 -- go to a vendor, or sellable junk that's worth more at the Auction House
--- than at a vendor. Purely informational: it never flags or sells anything
--- itself - you still use AH QuickMail/QuickVendor's own flag keys (or AH
--- QuickPost's post key) to actually act on it. Deliberately has no code
--- dependency on the other three modules' own logic - separate
--- SavedVariables, no keybind of its own, bundled in the same addon folder
--- only. It does read AHQuickShared's flag-category registry (read-only, to
--- avoid suggesting something already flagged) and AH QuickVendor's binding
--- action name (read-only, just to show the right key in its own suggestion
--- text) - neither is a dependency on that file's logic.
+-- than at a vendor. Two independent suggestion paths, both gated on "not
+-- already flagged for mail/vendor":
+--   - Equippable gear: compared against what you have equipped (item level
+--     + stat-weighted heuristic) - only suggested if it's not a useful
+--     upgrade.
+--   - Everything else (trade goods, consumables, junk, tabards, etc.): no
+--     "upgrade" concept applies, so any sellable item not already flagged
+--     gets the nudge, quest items excluded.
+-- Purely informational: it never flags or sells anything itself - you still
+-- use AH QuickMail/QuickVendor's own flag keys (or AH QuickPost's post key)
+-- to actually act on it. Deliberately has no code dependency on the other
+-- three modules' own logic - separate SavedVariables, no keybind of its
+-- own, bundled in the same addon folder only. It does read AHQuickShared's
+-- flag-category registry (read-only, to avoid suggesting something already
+-- flagged) and AH QuickVendor's binding action name (read-only, just to
+-- show the right key in its own suggestion text) - neither is a dependency
+-- on that file's logic.
 
 -- Settings convention (keep this true in every future edit): only ever
 -- initialize a field with `db.x = db.x or default`, never `db.x = default`
@@ -265,6 +273,10 @@ local REAL_ARMOR_SUBCLASSES = {
     [(Enum and Enum.ItemArmorSubclass and Enum.ItemArmorSubclass.Mail) or 3] = true,
     [(Enum and Enum.ItemArmorSubclass and Enum.ItemArmorSubclass.Plate) or 4] = true,
 }
+-- Quest items are excluded from the non-gear suggestion below even though a
+-- few have a nonzero sell price - it's never appropriate to nudge someone
+-- toward vendoring/auctioning something they might still need for a quest.
+local QUEST_ITEM_CLASS_ID = (Enum and Enum.ItemClass and Enum.ItemClass.Questitem) or 12
 
 local myFocus, myArmorType
 local myGearCacheValid = false
@@ -396,22 +408,25 @@ local function HideSuggestCallout()
     suggestFrame:Hide()
 end
 
-local function ShowSuggestCallout(tooltip, isSoulbound, key)
+local function ShowSuggestCallout(tooltip, isSoulbound, key, isNonGear)
     suggestFrame:ClearAllPoints()
     suggestFrame:SetPoint("TOPLEFT", tooltip, "BOTTOMLEFT", 0, -3)
     suggestFrame:SetPoint("TOPRIGHT", tooltip, "BOTTOMRIGHT", 0, -3)
 
     if isSoulbound then
         calloutIcon:SetTexture("Interface\\Icons\\INV_Misc_Coin_02")
-        calloutText:SetText(("|cffffd199Not an upgrade - soulbound, so vendor it%s.|r"):format(
-            key and (" (" .. key .. ")") or ""))
+        local label = isNonGear and "Soulbound - not flagged yet, vendor it%s."
+            or "Not an upgrade - soulbound, so vendor it%s."
+        calloutText:SetText(("|cffffd199" .. label .. "|r"):format(key and (" (" .. key .. ")") or ""))
         if suggestFrame.SetBackdropColor then
             suggestFrame:SetBackdropColor(0.3, 0.16, 0.02, 0.92)
             suggestFrame:SetBackdropBorderColor(1, 0.6, 0.15, 1)
         end
     else
         calloutIcon:SetTexture("Interface\\Icons\\INV_Misc_Gavel_01")
-        calloutText:SetText("|cffbfe6ffNot an upgrade - worth more at the Auction House than vendoring.|r")
+        local label = isNonGear and "Not flagged yet - worth more at the Auction House than vendoring."
+            or "Not an upgrade - worth more at the Auction House than vendoring."
+        calloutText:SetText("|cffbfe6ff" .. label .. "|r")
         if suggestFrame.SetBackdropColor then
             suggestFrame:SetBackdropColor(0.03, 0.16, 0.3, 0.92)
             suggestFrame:SetBackdropBorderColor(0.3, 0.65, 1, 1)
@@ -446,13 +461,27 @@ local function OnTooltipItem(tooltip)
     local bag, slot = FindOwnedBagSlot(itemID)
     if not bag then return end -- not in your own bags - no opinion (vendor stock, AH listing, someone else's gear, etc.)
 
-    local name, _, _, _, _, _, _, _, equipLoc, _, _, itemClassID, itemSubClassID, bindType = GetItemInfo(link)
-    if not name or not equipLoc or equipLoc == "" then return end -- not equippable gear - out of scope for this feature
-
-    if not IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID) then return end
+    local name, _, _, _, _, _, _, _, equipLoc, _, sellPrice, itemClassID, itemSubClassID, bindType = GetItemInfo(link)
+    if not name then return end
 
     local key = GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")
-    ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key)
+    local slotIDs = equipLoc and equipLoc ~= "" and GetCandidateSlotIDs(equipLoc)
+
+    if slotIDs then
+        -- Real equippable gear - compare it against what's equipped.
+        if not IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID) then return end
+        ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key, false)
+    else
+        -- Non-gear (trade goods, consumables, junk, tabards, bags, etc.) -
+        -- there's no "upgrade" concept here, just a nudge to flag it one way
+        -- or the other if it's actually sellable. Already excluded above:
+        -- anything already flagged for mail/vendor. Excluded here: quest
+        -- items, and anything with no sell value at all (nothing to gain by
+        -- flagging it either way).
+        if itemClassID == QUEST_ITEM_CLASS_ID then return end
+        if not sellPrice or sellPrice <= 0 then return end
+        ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key, true)
+    end
 end
 
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
@@ -483,7 +512,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Adds one quiet line to the tooltip of equippable gear in your own bags that isn't a useful upgrade over what you already have equipped - vendor it if it's soulbound, or take it to the Auction House otherwise. It's a heuristic (item level and stats compared to your current gear), not a guarantee - always worth a second look before selling something valuable.")
+    subtitle:SetText("Adds a quiet, bordered hint below the tooltip of items in your own bags that aren't already flagged for mail or vendor - vendor it if it's soulbound, or take it to the Auction House otherwise. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable.")
 
     local profileListText, RefreshProfiles = AHQuickShared.BuildProfileSection(panel, subtitle,
         "AHQuickSuggestProfileDropdown", "AHQUICKSUGGEST", "AH QuickSuggest",
