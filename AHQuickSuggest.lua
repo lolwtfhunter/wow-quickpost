@@ -370,82 +370,34 @@ local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID)
 end
 
 -- ---------------------------------------------------------------------------
--- The suggestion callout: a small bordered card anchored to the live bottom
--- edge of GameTooltip, rather than just another plain colored tooltip line.
--- A plain AddLine got lost once other tooltip addons (price scanners, BiS
--- scorers, disenchant/vendor-value lines, etc.) piled on a lot of their own
--- text above it - anchoring to the tooltip's actual bottom edge instead of a
--- fixed line position means this card always ends up as the very last,
--- clearly separated thing on the tooltip, no matter how much anyone else
--- adds above it. Visually inspired by how addons like Forever Leveling BiS
--- attach their own bordered box below the tooltip, but this is an
--- independent implementation - its own frame, own backdrop, own sizing, no
--- shared code.
+-- The suggestion line(s). v2.13-2.15 tried a detached bordered frame
+-- anchored below GameTooltip instead of a plain AddLine, to avoid getting
+-- lost under other addons' tooltip text. That frame relied on GameTooltip's
+-- own OnHide firing to know when to hide itself again - but addons that do
+-- an async price lookup (Auctionator/SimpleAuction/AucAdv, visible in the
+-- user's own screenshots as "Market Price"/"Histogram Price"/etc., added
+-- *after* the tooltip is first shown) can trigger their own extra Hide/Show
+-- cycle on GameTooltip once their data arrives. That hides our frame via
+-- the OnHide hook, and it never comes back, because our own hook only
+-- fires on the tooltip's initial SetItem, not on that later re-show. A
+-- plain AddLine doesn't have this problem: it's baked into the tooltip's
+-- real line content at the same time Blizzard's own text is, so it
+-- survives any later Show() cycle the same way AH QuickMail's/QuickVendor's
+-- own "Flagged for..." lines already reliably do. Back to that, kept brief
+-- (just the action, no "why"), via the same AHQuickShared.FormatTooltipLine
+-- used by AH QuickMail's/QuickVendor's own flagged lines, so all three read
+-- as one consistent family rather than three differently-styled addons.
 -- ---------------------------------------------------------------------------
-local suggestFrame = CreateFrame("Frame", "AHQuickSuggestCallout", GameTooltip, BackdropTemplateMixin and "BackdropTemplate" or nil)
-suggestFrame:SetFrameStrata("TOOLTIP")
-suggestFrame:SetFrameLevel(GameTooltip:GetFrameLevel() + 10)
-if suggestFrame.SetBackdrop then
-    suggestFrame:SetBackdrop({
-        bgFile = "Interface\\Buttons\\WHITE8x8",
-        edgeFile = "Interface\\Buttons\\WHITE8x8",
-        edgeSize = 1,
-    })
-end
-suggestFrame:Hide()
-
-local calloutIcon = suggestFrame:CreateTexture(nil, "ARTWORK")
-calloutIcon:SetSize(18, 18)
-calloutIcon:SetPoint("TOPLEFT", suggestFrame, "TOPLEFT", 7, -6)
-
--- A small, faded addon icon in the opposite corner - not another label to
--- read, just a quiet mark so it's clear at a glance which addon this card
--- came from (several addons attach similar boxes to tooltips).
-local brandIcon = suggestFrame:CreateTexture(nil, "ARTWORK")
-brandIcon:SetSize(12, 12)
-brandIcon:SetPoint("TOPRIGHT", suggestFrame, "TOPRIGHT", -6, -6)
-brandIcon:SetTexture("Interface\\Icons\\INV_Misc_PocketWatch_01")
-brandIcon:SetAlpha(0.55)
-
-local calloutText = suggestFrame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-calloutText:SetPoint("TOPLEFT", calloutIcon, "TOPRIGHT", 6, -1)
-calloutText:SetPoint("RIGHT", brandIcon, "LEFT", -6, 0)
-calloutText:SetJustifyH("LEFT")
-calloutText:SetWordWrap(true)
-
-local function HideSuggestCallout()
-    suggestFrame:Hide()
-end
-
--- Text is deliberately terse - just the action, nothing about why (no
--- "not an upgrade"/"not flagged yet" explanations) per the user's request
--- to keep this brief.
-local function ShowSuggestCallout(tooltip, isSoulbound, key)
-    suggestFrame:ClearAllPoints()
-    suggestFrame:SetPoint("TOPLEFT", tooltip, "BOTTOMLEFT", 0, -3)
-    suggestFrame:SetPoint("TOPRIGHT", tooltip, "BOTTOMRIGHT", 0, -3)
-
+local function AddSuggestionLine(tooltip, isSoulbound, key)
+    tooltip:AddLine(" ")
     if isSoulbound then
-        calloutIcon:SetTexture("Interface\\Icons\\INV_Misc_Coin_02")
-        calloutText:SetText(("|cffffd199Vendor it%s|r"):format(key and (" (" .. key .. ")") or ""))
-        if suggestFrame.SetBackdropColor then
-            suggestFrame:SetBackdropColor(0.3, 0.16, 0.02, 0.92)
-            suggestFrame:SetBackdropBorderColor(1, 0.6, 0.15, 1)
-        end
+        tooltip:AddLine(AHQuickShared.FormatTooltipLine("Interface\\Icons\\INV_Misc_Coin_02", "ffffd199",
+            ("Vendor it%s"):format(key and (" (" .. key .. ")") or "")))
     else
-        calloutIcon:SetTexture("Interface\\Icons\\INV_Misc_Gavel_01")
-        calloutText:SetText("|cffbfe6ffAuction House|r")
-        if suggestFrame.SetBackdropColor then
-            suggestFrame:SetBackdropColor(0.03, 0.16, 0.3, 0.92)
-            suggestFrame:SetBackdropBorderColor(0.3, 0.65, 1, 1)
-        end
+        tooltip:AddLine(AHQuickShared.FormatTooltipLine("Interface\\Icons\\INV_Misc_Gavel_01", "ffbfe6ff", "Auction House"))
     end
-
-    suggestFrame:SetHeight(math.max(26, calloutText:GetStringHeight() + 12))
-    suggestFrame:Show()
+    tooltip:Show()
 end
-
-GameTooltip:HookScript("OnHide", HideSuggestCallout)
 
 -- ---------------------------------------------------------------------------
 -- Tooltip hook. Deliberately separate from (and appended after) AH
@@ -453,8 +405,6 @@ GameTooltip:HookScript("OnHide", HideSuggestCallout)
 -- hooks GameTooltip independently, same as those two already do.
 -- ---------------------------------------------------------------------------
 local function OnTooltipItem(tooltip)
-    HideSuggestCallout() -- default to hidden; every early return below leaves it that way
-
     if not db.enabled then return end
     local _, link = tooltip:GetItem()
     if not link then return end
@@ -478,7 +428,7 @@ local function OnTooltipItem(tooltip)
     if slotIDs then
         -- Real equippable gear - compare it against what's equipped.
         if not IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID) then return end
-        ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key)
+        AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key)
     else
         -- Non-gear (trade goods, consumables, junk, tabards, bags, etc.) -
         -- there's no "upgrade" concept here, just a nudge to flag it one way
@@ -488,7 +438,7 @@ local function OnTooltipItem(tooltip)
         -- flagging it either way).
         if itemClassID == QUEST_ITEM_CLASS_ID then return end
         if not sellPrice or sellPrice <= 0 then return end
-        ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key)
+        AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key)
     end
 end
 
@@ -520,7 +470,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Adds a quiet, bordered card below the tooltip of items in your own bags that aren't already flagged for mail or vendor - a brief 'Vendor it' or 'Auction House' note, with a small faded icon marking it as AH QuickPost's own. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable.")
+    subtitle:SetText("Adds a quiet, brief tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable.")
 
     local profileListText, RefreshProfiles = AHQuickShared.BuildProfileSection(panel, subtitle,
         "AHQuickSuggestProfileDropdown", "AHQUICKSUGGEST", "AH QuickSuggest",

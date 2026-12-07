@@ -654,6 +654,23 @@ function Shared.SetItemFlag(name, itemID, value)
 end
 
 -- ---------------------------------------------------------------------------
+-- One consistent tooltip-line format, shared by every module that appends
+-- its own status/suggestion line to an item's tooltip (AH QuickMail's
+-- "Flagged for Mail", AH QuickVendor's "Flagged for Vendor", AH
+-- QuickSuggest's "Vendor it"/"Auction House") - same icon-left, colored-
+-- text, brand-icon-right layout for all of them, so they read as one
+-- family of lines rather than three differently-styled addons. Always a
+-- single AddLine call (a leading blank-line gap is the caller's choice,
+-- not baked in here, since AH QuickMail/QuickVendor's lines can follow
+-- right after AH QuickPost's own "Hover+press key" line with no gap
+-- needed, while AH QuickSuggest's own line wants one before it).
+-- ---------------------------------------------------------------------------
+function Shared.FormatTooltipLine(icon, colorHex, text)
+    return ("|T%s:14:14:0:0|t |c%s%s|r   |TInterface\\Icons\\INV_Misc_PocketWatch_01:11:11:0:0|t"):format(
+        icon, colorHex, text)
+end
+
+-- ---------------------------------------------------------------------------
 -- Flagged Items list: a clean list of every currently flagged item (icon +
 -- quality-colored link, not just a bare item ID), each with a Remove
 -- button, plus a box to add one by shift-clicking it in (like any chat

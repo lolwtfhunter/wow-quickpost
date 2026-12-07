@@ -176,7 +176,7 @@ automatically the moment you open one, or on demand.
   the other (see AH QuickMail above).
 - Flagged items get a small red dot in the bottom-left corner of their bag
   slot (same best-effort/compatibility caveats as AH QuickMail's gold dot)
-  plus an orange-red "Flagged to Vendor" tooltip line - a different corner
+  plus an orange-red "Flagged for Vendor" tooltip line - a different corner
   and color from AH QuickMail's flag, so it's visually obvious which flag
   applies to an item at a glance.
 - **Flagged Items list** in the Options panel: every item currently
@@ -222,13 +222,12 @@ A quiet hint on items sitting in your own bags that probably aren't worth
 keeping - never a vendor's stock, an Auction House listing, or anyone
 else's gear, only items you actually own right now.
 
-- Hover anything in your bags that isn't already flagged for mail/vendor.
-  If it qualifies (see below), a small bordered, colored card appears
-  attached below the tooltip - not another line mixed into the item's own
-  text, a clearly separate box so it's easy to spot at a glance even on a
-  tooltip other addons have already filled with their own info. Text is
-  deliberately brief, and a small faded icon in the corner marks it as AH
-  QuickPost's own:
+- Hover anything in your bags that isn't already flagged for mail/vendor
+  (if it's already flagged, you'll see that instead - see AH QuickMail/AH
+  QuickVendor above). If it qualifies (see below), a brief, colored
+  tooltip line appears, in the same icon-left/colored-text/small-brand-
+  icon-right style as those flagged lines, so all of AH QuickPost's own
+  tooltip notes read as one consistent family:
   - **Soulbound** items show "Vendor it" (and your AH QuickVendor flag
     key, if one's bound) - they can't be posted to the Auction House
     anyway.

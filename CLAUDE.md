@@ -489,7 +489,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.15): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.16): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -627,6 +627,40 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   the card's top-right corner - `calloutText`'s right anchor moved from
   the frame's own right edge to `brandIcon`'s left edge so the brief text
   never runs under it.
+- **v2.16: reverted the v2.13-2.15 detached callout frame entirely, back to
+  a plain `AddLine` - the frame never actually displayed for the user.**
+  Root cause: the frame's visibility was driven by hooking GameTooltip's
+  own `OnHide` (to hide our frame when the tooltip closes), but addons that
+  do an async price lookup (Auctionator/SimpleAuction/AucAdv - their
+  "Market Price"/"Histogram Price"/etc. lines are visible in the user's own
+  screenshots, added *after* the tooltip first shows, once their lookup
+  resolves) can trigger their own extra Hide/Show cycle on GameTooltip once
+  that data arrives. That fires our `OnHide` hook, hiding the frame - and
+  it never comes back, because our own `TooltipDataProcessor.AddTooltipPostCall`
+  only fires on the tooltip's initial `SetItem`, not on that later re-show.
+  A plain `AddLine` is immune to this: it's part of the tooltip's real line
+  content from the moment it's added, so it survives any later `Show()`
+  cycle - which is exactly why AH QuickMail's/QuickVendor's own "Flagged
+  for..." lines, which use the same plain-`AddLine` technique, were never
+  affected by this bug. **Lesson for any future tooltip-attachment idea:
+  don't build on GameTooltip's `OnHide` as a show/hide signal when other
+  installed addons are known to do async tooltip updates - `AddLine` at
+  the original postcall time is the only technique confirmed reliable in
+  this environment.**
+- **v2.16: all three tooltip lines (AH QuickMail's "Flagged for Mail", AH
+  QuickVendor's "Flagged for Vendor", AH QuickSuggest's "Vendor it"/
+  "Auction House") now share one format, via a new
+  `AHQuickShared.FormatTooltipLine(icon, colorHex, text)`** - icon on the
+  left, colored text, a small AH QuickPost "brand" icon
+  (`INV_Misc_PocketWatch_01`, matching the `.toc`'s own icon) on the
+  right, always. This was the user's explicit ask - they want the
+  already-flagged lines to look like part of the same family as the
+  suggestion line, not three differently-styled addons. AH QuickVendor's
+  line was also renamed from "Flagged to Vendor" to "Flagged for Vendor"
+  for wording consistency with AH QuickMail's "Flagged for Mail". This is
+  the one new point of contact AH QuickMail/QuickVendor have with
+  `AHQuickShared` beyond the existing flag-category registry - purely a
+  shared formatting helper, no behavioral coupling.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
