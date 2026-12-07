@@ -654,20 +654,82 @@ function Shared.SetItemFlag(name, itemID, value)
 end
 
 -- ---------------------------------------------------------------------------
--- One consistent tooltip-line format, shared by every module that appends
--- its own status/suggestion line to an item's tooltip (AH QuickMail's
--- "Flagged for Mail", AH QuickVendor's "Flagged for Vendor", AH
--- QuickSuggest's "Vendor it"/"Auction House") - same icon-left, colored-
--- text, brand-icon-right layout for all of them, so they read as one
--- family of lines rather than three differently-styled addons. Always a
--- single AddLine call (a leading blank-line gap is the caller's choice,
--- not baked in here, since AH QuickMail/QuickVendor's lines can follow
--- right after AH QuickPost's own "Hover+press key" line with no gap
--- needed, while AH QuickSuggest's own line wants one before it).
+-- A bold, boxed tooltip line, shared by every module that appends its own
+-- status/suggestion line to an item's tooltip (AH QuickMail's "Flagged for
+-- Mail", AH QuickVendor's "Flagged for Vendor", AH QuickSuggest's "Vendor
+-- it"/"Auction House"). The user asked for these to stand out much more
+-- strongly, pointing at how the Forever Leveling BiS addon highlights its
+-- own tooltip additions with a shaded block and bold text - this is an
+-- independent implementation of that same idea (own color presets, own
+-- sizing math), not its code.
+--
+-- Technique: add the line as real tooltip content (`AddLine`, same as
+-- always - this is still the one technique confirmed to survive other
+-- addons' async tooltip updates, see the v2.13-2.16 writeup in CLAUDE.md
+-- for why a detached frame wasn't reliable here), then enlarge and color
+-- that specific line's FontString (`GameTooltipHeaderText`, the same big
+-- bold font Blizzard uses for the item's own name) and drop a colored
+-- background texture behind it, sized and positioned from that
+-- FontString's own on-screen rect (`_G[tooltip:GetName().."TextLeft"..idx]`)
+-- - not a separate frame anchored outside the tooltip, so there's nothing
+-- for another addon's own tooltip attachment to collide with.
+--
+-- The background texture is cached on the tooltip itself
+-- (`tooltip.AHQuickBoxBG`) and reused across calls - safe because flagging
+-- is mutually exclusive and a suggestion never fires on an already-flagged
+-- item, so at most one of the three modules ever wants to show a box for
+-- a given item. A separate hook below (registered here, so it runs before
+-- AH QuickMail/QuickVendor/QuickSuggest's own hooks - file load order is
+-- Shared, Mail, Vendor, Suggest) hides it by default on every item so a
+-- module that has nothing to say for the current item never leaves a
+-- stale box from the previous one behind.
 -- ---------------------------------------------------------------------------
-function Shared.FormatTooltipLine(icon, colorHex, text)
-    return ("|T%s:14:14:0:0|t |c%s%s|r   |TInterface\\Icons\\INV_Misc_PocketWatch_01:11:11:0:0|t"):format(
-        icon, colorHex, text)
+local BOX_PRESETS = {
+    mail    = { r = 1.00, g = 0.82, b = 0.10, bgR = 0.35, bgG = 0.28, bgB = 0.00 },
+    vendor  = { r = 1.00, g = 0.50, b = 0.15, bgR = 0.35, bgG = 0.16, bgB = 0.02 },
+    auction = { r = 0.55, g = 0.80, b = 1.00, bgR = 0.03, bgG = 0.16, bgB = 0.35 },
+}
+
+function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
+    local preset = BOX_PRESETS[presetName]
+    if not preset then return end
+
+    tooltip:AddLine(" ")
+    local idx = tooltip:NumLines() + 1
+    tooltip:AddLine(("|T%s:16:16:0:0|t %s   |TInterface\\Icons\\INV_Misc_PocketWatch_01:12:12:0:0|t"):format(icon, text))
+
+    local fs = _G[tooltip:GetName() .. "TextLeft" .. idx]
+    if fs then
+        fs:SetFontObject(GameTooltipHeaderText)
+        fs:SetTextColor(preset.r, preset.g, preset.b)
+    end
+
+    tooltip:Show() -- finalize layout (width/height) now that the bigger font is set
+
+    if fs then
+        local bg = tooltip.AHQuickBoxBG
+        if not bg then
+            bg = tooltip:CreateTexture(nil, "BACKGROUND")
+            tooltip.AHQuickBoxBG = bg
+        end
+        bg:SetColorTexture(preset.bgR, preset.bgG, preset.bgB, 0.55)
+        bg:ClearAllPoints()
+        bg:SetPoint("TOPLEFT", fs, "TOPLEFT", -10, 6)
+        bg:SetSize(math.max(100, (tooltip:GetWidth() or 200) - 16), fs:GetStringHeight() + 12)
+        bg:Show()
+    end
+end
+
+local function HideBoxedTooltipLineByDefault(tooltip)
+    if tooltip.AHQuickBoxBG then tooltip.AHQuickBoxBG:Hide() end
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip)
+        if tooltip == GameTooltip then HideBoxedTooltipLineByDefault(tooltip) end
+    end)
+elseif GameTooltip.HasScript and GameTooltip:HasScript("OnTooltipSetItem") then
+    GameTooltip:HookScript("OnTooltipSetItem", HideBoxedTooltipLineByDefault)
 end
 
 -- ---------------------------------------------------------------------------

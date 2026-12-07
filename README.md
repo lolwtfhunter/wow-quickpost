@@ -106,12 +106,13 @@ them off to whichever alt you use as a bank or auction character.
   vendor (or vice versa) just moves it over, no need to unflag it first.
 - Flagged items get a small gold dot in the bottom-right corner of their bag
   slot (best-effort - works on Blizzard's default bag buttons and any bag
-  addon that still reuses Blizzard's button code/mixins) plus a gold
-  "Flagged for Mail" tooltip line, which works regardless of bag addon
-  since there's no way to hook a fully custom bag UI's icon drawing. AH
-  QuickVendor's flag (below) uses a different corner and color, so an item
-  flagged for both shows both dots at once without overlapping - though
-  since flagging is now exclusive, you'll only ever see one in practice.
+  addon that still reuses Blizzard's button code/mixins) plus a bold,
+  boxed "Flagged for Mail" tooltip line (gold), which works regardless of
+  bag addon since there's no way to hook a fully custom bag UI's icon
+  drawing. AH QuickVendor's flag (below) uses a different corner and color,
+  so an item flagged for both shows both dots at once without overlapping -
+  though since flagging is now exclusive, you'll only ever see one in
+  practice.
 - **Flagged Items list** in the Options panel: every item currently
   flagged for this profile, shown with its icon and name (not just a bare
   item ID), each with its own Remove button. Add an item without it being
@@ -176,9 +177,9 @@ automatically the moment you open one, or on demand.
   the other (see AH QuickMail above).
 - Flagged items get a small red dot in the bottom-left corner of their bag
   slot (same best-effort/compatibility caveats as AH QuickMail's gold dot)
-  plus an orange-red "Flagged for Vendor" tooltip line - a different corner
-  and color from AH QuickMail's flag, so it's visually obvious which flag
-  applies to an item at a glance.
+  plus a bold, boxed "Flagged for Vendor" tooltip line (orange) - a
+  different corner and color from AH QuickMail's flag, so it's visually
+  obvious which flag applies to an item at a glance.
 - **Flagged Items list** in the Options panel: every item currently
   flagged for this profile, shown with its icon and name (not just a bare
   item ID), each with its own Remove button. Add an item without it being
@@ -224,10 +225,10 @@ else's gear, only items you actually own right now.
 
 - Hover anything in your bags that isn't already flagged for mail/vendor
   (if it's already flagged, you'll see that instead - see AH QuickMail/AH
-  QuickVendor above). If it qualifies (see below), a brief, colored
-  tooltip line appears, in the same icon-left/colored-text/small-brand-
-  icon-right style as those flagged lines, so all of AH QuickPost's own
-  tooltip notes read as one consistent family:
+  QuickVendor above). If it qualifies (see below), a bold, boxed tooltip
+  line appears - big colored text on its own highlighted background, the
+  same treatment as those flagged lines, so all of AH QuickPost's own
+  tooltip notes stand out and read as one consistent family:
   - **Soulbound** items show "Vendor it" (and your AH QuickVendor flag
     key, if one's bound) - they can't be posted to the Auction House
     anyway.

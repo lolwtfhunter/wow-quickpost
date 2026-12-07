@@ -235,16 +235,15 @@ end)
 
 -- Tooltip annotation - works regardless of which bag addon is in use, since
 -- it hangs off Blizzard's shared GameTooltip rather than any specific bag
--- frame. Distinct color (orange-red) from AH QuickMail's gold tooltip line,
--- but same AHQuickShared.FormatTooltipLine layout as that line and AH
--- QuickSuggest's suggestion lines, so all three read as one family.
+-- frame. Uses AHQuickShared.AddBoxedTooltipLine's "vendor" preset - same
+-- one AH QuickSuggest's own "Vendor it" suggestion uses, so both read as
+-- the same action regardless of which module triggered it.
 local function OnTooltipItem(tooltip)
     local _, link = tooltip:GetItem()
     if not link then return end
     local itemID = GetItemIDFromLink(link)
     if IsFlagged(itemID) then
-        tooltip:AddLine(AHQuickShared.FormatTooltipLine("Interface\\Icons\\INV_Misc_Coin_02", "ffff6a00", "Flagged for Vendor"))
-        tooltip:Show()
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Misc_Coin_02", "Flagged for Vendor")
     end
 end
 

@@ -383,20 +383,23 @@ end
 -- plain AddLine doesn't have this problem: it's baked into the tooltip's
 -- real line content at the same time Blizzard's own text is, so it
 -- survives any later Show() cycle the same way AH QuickMail's/QuickVendor's
--- own "Flagged for..." lines already reliably do. Back to that, kept brief
--- (just the action, no "why"), via the same AHQuickShared.FormatTooltipLine
--- used by AH QuickMail's/QuickVendor's own flagged lines, so all three read
--- as one consistent family rather than three differently-styled addons.
+-- own "Flagged for..." lines already reliably do.
+--
+-- v2.17: uses AHQuickShared.AddBoxedTooltipLine - still a real AddLine
+-- under the hood (same reliability as above), but the line itself is
+-- enlarged and given a colored background block so it actually stands out
+-- the way the user asked (pointing at Forever Leveling BiS as the bar to
+-- match), not just a small colored line among everyone else's tooltip
+-- text. Same preset system AH QuickMail's/QuickVendor's own flagged lines
+-- use, so all three read as one consistent, bold family.
 -- ---------------------------------------------------------------------------
 local function AddSuggestionLine(tooltip, isSoulbound, key)
-    tooltip:AddLine(" ")
     if isSoulbound then
-        tooltip:AddLine(AHQuickShared.FormatTooltipLine("Interface\\Icons\\INV_Misc_Coin_02", "ffffd199",
-            ("Vendor it%s"):format(key and (" (" .. key .. ")") or "")))
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Misc_Coin_02",
+            ("Vendor it%s"):format(key and (" (" .. key .. ")") or ""))
     else
-        tooltip:AddLine(AHQuickShared.FormatTooltipLine("Interface\\Icons\\INV_Misc_Gavel_01", "ffbfe6ff", "Auction House"))
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Auction House")
     end
-    tooltip:Show()
 end
 
 -- ---------------------------------------------------------------------------
@@ -470,7 +473,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Adds a quiet, brief tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable.")
+    subtitle:SetText("Adds a bold, boxed tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable.")
 
     local profileListText, RefreshProfiles = AHQuickShared.BuildProfileSection(panel, subtitle,
         "AHQuickSuggestProfileDropdown", "AHQUICKSUGGEST", "AH QuickSuggest",

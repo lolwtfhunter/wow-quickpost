@@ -489,7 +489,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.16): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.17): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -661,6 +661,47 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   the one new point of contact AH QuickMail/QuickVendor have with
   `AHQuickShared` beyond the existing flag-category registry - purely a
   shared formatting helper, no behavioral coupling.
+- **v2.17: the lines weren't bold enough - user pointed at Forever
+  Leveling BiS's own shaded, bordered tooltip box as the bar to match.**
+  `AHQuickShared.FormatTooltipLine` (v2.16's plain colored line) was
+  replaced by `AHQuickShared.AddBoxedTooltipLine(tooltip, presetName, icon,
+  text)`, which still does a real `AddLine` under the hood (same
+  reliability as always - see the v2.13-2.16 writeup above for why that
+  matters), but then:
+  - Grabs that specific line's FontString via
+    `_G[tooltip:GetName().."TextLeft"..idx]` and upsizes it with
+    `GameTooltipHeaderText` (the same big bold font Blizzard uses for the
+    item's own name) plus a preset text color.
+  - Calls `tooltip:Show()` to force a layout pass *after* the font swap,
+    so the tooltip's width/height both account for the bigger text (doing
+    this before `Show()` was deliberate - swapping the font after layout
+    already happened risks clipping).
+  - Drops a colored background texture (`tooltip.AHQuickBoxBG`, created
+    once and cached on the tooltip itself, not a separate frame) behind
+    that line, sized and positioned directly from the FontString's own
+    rect (`fs:GetStringHeight()`, `tooltip:GetWidth()`) rather than a
+    second independently-anchored region - this is what keeps it
+    collision-free with other addons' own tooltip attachments (e.g.
+    Forever Leveling BiS's own box, which attaches *below* the tooltip):
+    ours lives entirely inside the tooltip's own rect, inside real
+    `AddLine` content, so nothing needs to coordinate around it.
+  - `BOX_PRESETS` (`mail` gold, `vendor` orange, `auction` blue) is the
+    one place the color scheme lives - the color now means the *action*
+    (mail/vendor/auction), not which module triggered it, so AH
+    QuickVendor's "Flagged for Vendor" and AH QuickSuggest's "Vendor it"
+    intentionally share the `vendor` preset.
+  - The background texture is shared/cached per-tooltip
+    (`tooltip.AHQuickBoxBG`) rather than per-module, which only works
+    because flagging is mutually exclusive and a suggestion never fires on
+    an already-flagged item - at most one of the three modules ever wants
+    to show a box for a given item, so there's no real contention. A
+    `HideBoxedTooltipLineByDefault` hook, registered in
+    `AHQuickShared.lua` itself (so it runs first, since file load order is
+    Shared, Mail, Vendor, Suggest, and `TooltipDataProcessor` fires
+    postcalls in registration order), hides any leftover box by default
+    before any module's own conditional logic runs - needed so a module
+    that has nothing to say about the current item doesn't leave the
+    previous item's box visible.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
