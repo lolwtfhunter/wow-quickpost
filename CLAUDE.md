@@ -489,7 +489,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.13): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -567,13 +567,28 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   pile on. This is the one point of contact with the other two modules'
   data, read-only, same pattern as AH QuickMail/QuickVendor's own mutual
   exclusion already uses `AHQuickShared` as the neutral go-between.
-- Tooltip line uses an inline icon escape sequence (`|TInterface\Icons\...|t`)
-  plus its own color per suggestion type (orange for vendor, blue for
-  Auction House) and is preceded by a blank `AddLine(" ")` - a deliberate
-  visual gap so it reads as a separate, distinctly-colored note rather
-  than blending into the item's own stat lines or (on an already-flagged
-  item, though those are mutually exclusive with this feature firing at
-  all) AH QuickMail's/QuickVendor's own "Flagged for..." lines.
+- **v2.13: the suggestion is a bordered callout *frame* anchored below
+  GameTooltip, not a plain `AddLine`.** v2.12 shipped with a single colored
+  `AddLine` (icon + colored text) appended to the tooltip, but in practice
+  it got lost whenever another tooltip addon (price scanners, BiS scorers,
+  disenchant/vendor-value lines, etc.) stacked a lot of its own plain text
+  above it - see the user's screenshot report after v2.12 shipped. Fixed by
+  giving it its own small `BackdropTemplate` frame (`suggestFrame` in
+  `AHQuickSuggest.lua`), colored per suggestion type (orange/vendor, blue/
+  Auction House), anchored `TOPLEFT`/`TOPRIGHT` to GameTooltip's
+  `BOTTOMLEFT`/`BOTTOMRIGHT`. Anchoring to the tooltip's *live* bottom edge
+  (rather than a fixed line position) is what actually solves the
+  "blends in" problem: no matter how many lines any other addon adds above
+  ours, this card always ends up as the very last, clearly bordered thing
+  on the tooltip. `OnTooltipItem` unconditionally calls
+  `HideSuggestCallout()` first thing (every early-return path leaves it
+  hidden), and `GameTooltip:HookScript("OnHide", HideSuggestCallout)`
+  catches the rest - necessary because moving the mouse across items in a
+  bag window doesn't always fire `OnHide` between items, only a fresh
+  `OnTooltipSetItem`. Visually inspired by how addons like Forever Leveling
+  BiS attach their own bordered box below the tooltip, but this is an
+  independent implementation - own frame, own backdrop, own sizing, no
+  shared code or technique copied from it.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

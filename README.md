@@ -224,9 +224,11 @@ stock, an Auction House listing, or anyone else's gear, only items you
 actually own right now.
 
 - Hover any weapon or armor piece in your bags. If it's not a useful
-  upgrade over what's in the matching slot(s), one extra tooltip line
-  appears below the item's own text, with a small icon and its own color
-  so it reads as a separate note, not part of the item itself:
+  upgrade over what's in the matching slot(s), a small bordered, colored
+  card appears attached below the tooltip - not another line mixed into
+  the item's own text, a clearly separate box so it's easy to spot at a
+  glance even on a tooltip other addons have already filled with their own
+  info:
   - **Soulbound** gear that isn't an upgrade suggests vendoring it (and
     names your AH QuickVendor flag key, if one's bound) - it can't be
     posted to the Auction House anyway.

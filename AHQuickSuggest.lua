@@ -358,11 +358,80 @@ local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID)
 end
 
 -- ---------------------------------------------------------------------------
+-- The suggestion callout: a small bordered card anchored to the live bottom
+-- edge of GameTooltip, rather than just another plain colored tooltip line.
+-- A plain AddLine got lost once other tooltip addons (price scanners, BiS
+-- scorers, disenchant/vendor-value lines, etc.) piled on a lot of their own
+-- text above it - anchoring to the tooltip's actual bottom edge instead of a
+-- fixed line position means this card always ends up as the very last,
+-- clearly separated thing on the tooltip, no matter how much anyone else
+-- adds above it. Visually inspired by how addons like Forever Leveling BiS
+-- attach their own bordered box below the tooltip, but this is an
+-- independent implementation - its own frame, own backdrop, own sizing, no
+-- shared code.
+-- ---------------------------------------------------------------------------
+local suggestFrame = CreateFrame("Frame", "AHQuickSuggestCallout", GameTooltip, BackdropTemplateMixin and "BackdropTemplate" or nil)
+suggestFrame:SetFrameStrata("TOOLTIP")
+suggestFrame:SetFrameLevel(GameTooltip:GetFrameLevel() + 10)
+if suggestFrame.SetBackdrop then
+    suggestFrame:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8x8",
+        edgeFile = "Interface\\Buttons\\WHITE8x8",
+        edgeSize = 1,
+    })
+end
+suggestFrame:Hide()
+
+local calloutIcon = suggestFrame:CreateTexture(nil, "ARTWORK")
+calloutIcon:SetSize(18, 18)
+calloutIcon:SetPoint("TOPLEFT", suggestFrame, "TOPLEFT", 7, -6)
+
+local calloutText = suggestFrame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+calloutText:SetPoint("TOPLEFT", calloutIcon, "TOPRIGHT", 6, -1)
+calloutText:SetPoint("RIGHT", suggestFrame, "RIGHT", -7, 0)
+calloutText:SetJustifyH("LEFT")
+calloutText:SetWordWrap(true)
+
+local function HideSuggestCallout()
+    suggestFrame:Hide()
+end
+
+local function ShowSuggestCallout(tooltip, isSoulbound, key)
+    suggestFrame:ClearAllPoints()
+    suggestFrame:SetPoint("TOPLEFT", tooltip, "BOTTOMLEFT", 0, -3)
+    suggestFrame:SetPoint("TOPRIGHT", tooltip, "BOTTOMRIGHT", 0, -3)
+
+    if isSoulbound then
+        calloutIcon:SetTexture("Interface\\Icons\\INV_Misc_Coin_02")
+        calloutText:SetText(("|cffffd199Not an upgrade - soulbound, so vendor it%s.|r"):format(
+            key and (" (" .. key .. ")") or ""))
+        if suggestFrame.SetBackdropColor then
+            suggestFrame:SetBackdropColor(0.3, 0.16, 0.02, 0.92)
+            suggestFrame:SetBackdropBorderColor(1, 0.6, 0.15, 1)
+        end
+    else
+        calloutIcon:SetTexture("Interface\\Icons\\INV_Misc_Gavel_01")
+        calloutText:SetText("|cffbfe6ffNot an upgrade - worth more at the Auction House than vendoring.|r")
+        if suggestFrame.SetBackdropColor then
+            suggestFrame:SetBackdropColor(0.03, 0.16, 0.3, 0.92)
+            suggestFrame:SetBackdropBorderColor(0.3, 0.65, 1, 1)
+        end
+    end
+
+    suggestFrame:SetHeight(math.max(26, calloutText:GetStringHeight() + 12))
+    suggestFrame:Show()
+end
+
+GameTooltip:HookScript("OnHide", HideSuggestCallout)
+
+-- ---------------------------------------------------------------------------
 -- Tooltip hook. Deliberately separate from (and appended after) AH
 -- QuickMail/QuickVendor's own "Flagged for..." tooltip lines - each file
 -- hooks GameTooltip independently, same as those two already do.
 -- ---------------------------------------------------------------------------
 local function OnTooltipItem(tooltip)
+    HideSuggestCallout() -- default to hidden; every early return below leaves it that way
+
     if not db.enabled then return end
     local _, link = tooltip:GetItem()
     if not link then return end
@@ -382,15 +451,8 @@ local function OnTooltipItem(tooltip)
 
     if not IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID) then return end
 
-    tooltip:AddLine(" ")
-    if IsBagItemBound(bag, slot, bindType) then
-        local key = GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")
-        tooltip:AddLine(("|TInterface\\Icons\\INV_Misc_Coin_02:14:14:0:0|t |cffff9933Not an upgrade - soulbound, so vendor it%s.|r"):format(
-            key and (" (" .. key .. ")") or ""))
-    else
-        tooltip:AddLine("|TInterface\\Icons\\INV_Misc_Gavel_01:14:14:0:0|t |cff66ccffNot an upgrade - worth more at the Auction House than vendoring.|r")
-    end
-    tooltip:Show()
+    local key = GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")
+    ShowSuggestCallout(tooltip, IsBagItemBound(bag, slot, bindType), key)
 end
 
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
