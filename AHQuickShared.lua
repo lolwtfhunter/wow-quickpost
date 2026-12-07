@@ -690,23 +690,34 @@ local BOX_PRESETS = {
     auction = { r = 0.55, g = 0.80, b = 1.00, bgR = 0.03, bgG = 0.16, bgB = 0.35 },
 }
 
+-- A fixed "AH QuickPost" title line sits above the actual message inside
+-- every box, same brand color regardless of preset - the point is to make
+-- it unmistakable whose box this is at a glance, since other tooltip
+-- addons (Auctionator's own green "Suggestion: ..." line, Forever Leveling
+-- BiS's own box right below ours) can otherwise look confusingly similar.
+local BRAND_HEADER = "|TInterface\\Icons\\INV_Misc_PocketWatch_01:14:14:0:0|t AH QuickPost"
+local BRAND_R, BRAND_G, BRAND_B = 0.2, 1.0, 0.6
+
 function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
     local preset = BOX_PRESETS[presetName]
     if not preset then return end
 
     tooltip:AddLine(" ")
-    local idx = tooltip:NumLines() + 1
-    tooltip:AddLine(("|T%s:16:16:0:0|t %s   |TInterface\\Icons\\INV_Misc_PocketWatch_01:12:12:0:0|t"):format(icon, text))
+    local headerIdx = tooltip:NumLines() + 1
+    tooltip:AddLine(BRAND_HEADER, BRAND_R, BRAND_G, BRAND_B)
+    local actionIdx = tooltip:NumLines() + 1
+    tooltip:AddLine(("|T%s:16:16:0:0|t %s"):format(icon, text))
 
-    local fs = _G[tooltip:GetName() .. "TextLeft" .. idx]
-    if fs then
-        fs:SetFontObject(GameTooltipHeaderText)
-        fs:SetTextColor(preset.r, preset.g, preset.b)
+    local headerFS = _G[tooltip:GetName() .. "TextLeft" .. headerIdx]
+    local actionFS = _G[tooltip:GetName() .. "TextLeft" .. actionIdx]
+    if actionFS then
+        actionFS:SetFontObject(GameTooltipHeaderText)
+        actionFS:SetTextColor(preset.r, preset.g, preset.b)
     end
 
     tooltip:Show() -- finalize layout (width/height) now that the bigger font is set
 
-    if fs then
+    if headerFS and actionFS then
         local bg = tooltip.AHQuickBoxBG
         if not bg then
             bg = tooltip:CreateTexture(nil, "BACKGROUND")
@@ -714,8 +725,14 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
         end
         bg:SetColorTexture(preset.bgR, preset.bgG, preset.bgB, 0.55)
         bg:ClearAllPoints()
-        bg:SetPoint("TOPLEFT", fs, "TOPLEFT", -10, 6)
-        bg:SetSize(math.max(100, (tooltip:GetWidth() or 200) - 16), fs:GetStringHeight() + 12)
+        bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -10, 5)
+        -- Spans from the header line's top down through the action line's
+        -- bottom - both are real on-screen coordinates in the same space
+        -- (both are descendants of `tooltip`), so this covers exactly the
+        -- two lines regardless of font size/wrapping, no anchor-conflict
+        -- juggling needed.
+        local height = (headerFS:GetTop() - actionFS:GetBottom()) + 10
+        bg:SetSize(math.max(100, (tooltip:GetWidth() or 200) - 16), height)
         bg:Show()
     end
 end

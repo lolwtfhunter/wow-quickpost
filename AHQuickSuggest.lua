@@ -396,9 +396,9 @@ end
 local function AddSuggestionLine(tooltip, isSoulbound, key)
     if isSoulbound then
         AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Misc_Coin_02",
-            ("Vendor it%s"):format(key and (" (" .. key .. ")") or ""))
+            ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""))
     else
-        AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Auction House")
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Suggestion: Auction House")
     end
 end
 

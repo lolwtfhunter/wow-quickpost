@@ -489,7 +489,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.17): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.18): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -702,6 +702,27 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     before any module's own conditional logic runs - needed so a module
     that has nothing to say about the current item doesn't leave the
     previous item's box visible.
+- **v2.18: the box still wasn't clear enough - the user's own screenshot
+  showed it sitting unlabeled right next to Auctionator's own green
+  "Suggestion: Auction this item" line, with no way to tell whose
+  suggestion was whose.** Two changes to `Shared.AddBoxedTooltipLine`:
+  - **A fixed "AH QuickPost" title line** (`BRAND_HEADER`, same brand
+    color - `BRAND_R/G/B`, a teal matching the existing chat `PREFIX`
+    color - regardless of preset) now sits as the first line *inside* the
+    box, above the actual message. The box's background texture now spans
+    from this header line's top down through the message line's bottom
+    (`headerFS:GetTop() - actionFS:GetBottom()`, both real on-screen
+    coordinates since both FontStrings are descendants of the same
+    `tooltip`) - two real tooltip lines, one shared background, no
+    anchor-conflict juggling (a single `TOPLEFT` anchor plus explicit
+    `SetSize`, not multiple corner points that could disagree).
+  - **AH QuickSuggest's own message text is now prefixed "Suggestion: "**
+    (`"Suggestion: Vendor it"`/`"Suggestion: Auction House"`) so it reads
+    as a suggestion, distinct from AH QuickMail's/QuickVendor's "Flagged
+    for Mail"/"Flagged for Vendor" wording, which stays as-is (confirmed
+    with the user - no new "Auction" flag category exists or was wanted;
+    posting is still immediate via AH QuickPost's own keybind, never
+    flag-based).
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

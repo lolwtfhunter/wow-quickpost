@@ -226,14 +226,16 @@ else's gear, only items you actually own right now.
 - Hover anything in your bags that isn't already flagged for mail/vendor
   (if it's already flagged, you'll see that instead - see AH QuickMail/AH
   QuickVendor above). If it qualifies (see below), a bold, boxed tooltip
-  line appears - big colored text on its own highlighted background, the
-  same treatment as those flagged lines, so all of AH QuickPost's own
-  tooltip notes stand out and read as one consistent family:
-  - **Soulbound** items show "Vendor it" (and your AH QuickVendor flag
-    key, if one's bound) - they can't be posted to the Auction House
-    anyway.
-  - **Unbound/sellable** items show "Auction House" instead - it's worth
-    more there than at a vendor.
+  note appears under an "AH QuickPost" title, so it's unmistakable whose
+  note it is even next to other addons' own tooltip additions (a price
+  scanner's own suggestion, Forever Leveling BiS's own box, etc.) - same
+  boxed treatment as AH QuickMail's/QuickVendor's own flagged lines, so
+  all of AH QuickPost's own tooltip notes read as one consistent family:
+  - **Soulbound** items show "Suggestion: Vendor it" (and your AH
+    QuickVendor flag key, if one's bound) - they can't be posted to the
+    Auction House anyway.
+  - **Unbound/sellable** items show "Suggestion: Auction House" instead -
+    it's worth more there than at a vendor.
 - **Equippable gear**: only suggested if it's not a useful upgrade over
   what's in the matching slot(s). "Useful upgrade" is a heuristic, not a
   guarantee: item level, plus a stat comparison weighted toward whichever
