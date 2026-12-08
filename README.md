@@ -254,8 +254,14 @@ else's gear, only items you actually own right now.
   post key at the Auction House, to actually act on it.
 - An item already flagged for mail or vendor doesn't get a suggestion too
   - it's already been decided.
-- **Profiles**: the on/off toggle lives in a named profile - the same
-  shared profile list as the other three panels.
+- **Ignore an item's suggestions**: hover any item and press the ignore
+  key (default `INSERT`) to stop getting suggestions for that specific
+  item - handy for something you're keeping on purpose but isn't worth
+  excluding forever. Press the same key again (or remove it from the
+  Ignored Items list in Options) to see suggestions for it again anytime.
+- **Profiles**: the on/off toggle, ignore key, and ignored items list all
+  live in a named profile - the same shared profile list as the other
+  three panels.
 
 ### Commands
 

@@ -8,4 +8,7 @@
     <Binding name="AHQUICKVENDOR_TOGGLEFLAG" header="BINDING_HEADER_AHQUICKVENDOR">
         AHQuickVendor_ToggleFlagHoveredKey()
     </Binding>
+    <Binding name="AHQUICKSUGGEST_TOGGLEIGNORE" header="BINDING_HEADER_AHQUICKSUGGEST">
+        AHQuickSuggest_ToggleIgnoreHoveredKey()
+    </Binding>
 </Bindings>

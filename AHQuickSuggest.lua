@@ -12,12 +12,19 @@
 -- Purely informational: it never flags or sells anything itself - you still
 -- use AH QuickMail/QuickVendor's own flag keys (or AH QuickPost's post key)
 -- to actually act on it. Deliberately has no code dependency on the other
--- three modules' own logic - separate SavedVariables, no keybind of its
--- own, bundled in the same addon folder only. It does read AHQuickShared's
+-- three modules' own logic - separate SavedVariables, its own single
+-- keybind (to ignore/un-ignore an item's suggestions, nothing else),
+-- bundled in the same addon folder only. It does read AHQuickShared's
 -- flag-category registry (read-only, to avoid suggesting something already
 -- flagged) and AH QuickVendor's binding action name (read-only, just to
 -- show the right key in its own suggestion text) - neither is a dependency
 -- on that file's logic.
+--
+-- Ignoring: some items are fine to keep without ever wanting a vendor/
+-- auction nudge about them (a trinket you're holding onto, a mount item,
+-- whatever) but aren't worth permanently excluding either - the user may
+-- want the suggestion back later (new spec, changed their mind, etc.), so
+-- this is a plain per-item toggle (`db.ignored`), not a one-way dismiss.
 
 -- Settings convention (keep this true in every future edit): only ever
 -- initialize a field with `db.x = db.x or default`, never `db.x = default`
@@ -36,6 +43,7 @@ local function EnsureProfile(name)
         rootDB.profiles[name] = p
     end
     if p.enabled == nil then p.enabled = true end
+    p.ignored = p.ignored or {} -- [itemID] = true; see header comment above - reversible, not a permanent dismiss
     return p
 end
 
@@ -44,6 +52,7 @@ local db = EnsureProfile(AHQuickShared.GetActiveProfileName())
 -- See AHQuickPost.lua's matching listener for why `db` is reassigned
 -- directly rather than through a wrapper.
 local RefreshPanel -- assigned once BuildOptionsPanel below builds its RefreshAll
+local RefreshIgnoredList -- assigned once BuildOptionsPanel below builds the Ignored Items list
 AHQuickShared.OnProfileChanged(function(event, a, b)
     rootDB = AHQuickSuggestDB -- re-fetch before touching rootDB directly below - EnsureProfile does its own re-fetch, but that runs after this
     rootDB.profiles = rootDB.profiles or {}
@@ -61,6 +70,7 @@ AHQuickShared.OnProfileChanged(function(event, a, b)
 end)
 
 local PREFIX = "|cff33ff99AH QuickSuggest:|r "
+local WARN = "|cffffcc00AH QuickSuggest:|r "
 local ERR = "|cffff4444AH QuickSuggest:|r "
 
 -- ---------------------------------------------------------------------------
@@ -419,6 +429,11 @@ local function OnTooltipItem(tooltip)
         return
     end
 
+    -- User asked to stop seeing suggestions for this specific item (the
+    -- toggle-ignore key, or the Ignored Items list in Options) - reversible,
+    -- not a permanent exclusion, see header comment.
+    if db.ignored[itemID] then return end
+
     local bag, slot = FindOwnedBagSlot(itemID)
     if not bag then return end -- not in your own bags - no opinion (vendor stock, AH listing, someone else's gear, etc.)
 
@@ -454,11 +469,67 @@ elseif GameTooltip.HasScript and GameTooltip:HasScript("OnTooltipSetItem") then
 end
 
 -- ---------------------------------------------------------------------------
+-- Toggle-ignore keybind (default INSERT - works anywhere, same pattern as
+-- AH QuickMail's/QuickVendor's own toggle-flag keys). Reversible: pressing
+-- it again on an already-ignored item un-ignores it.
+-- ---------------------------------------------------------------------------
+function AHQuickSuggest_ToggleIgnoreHoveredKey()
+    if not (GameTooltip and GameTooltip:IsShown()) then
+        print(WARN .. "Hover an item first, then press this key.")
+        return
+    end
+    local _, link = GameTooltip:GetItem()
+    if not link then
+        print(WARN .. "No item under your cursor.")
+        return
+    end
+    local itemID = GetItemIDFromLink(link)
+    if not itemID then
+        print(ERR .. "Couldn't identify that item.")
+        return
+    end
+
+    if db.ignored[itemID] then
+        db.ignored[itemID] = nil
+        print(PREFIX .. ("No longer ignoring suggestions for %s."):format(link))
+    else
+        db.ignored[itemID] = true
+        print(PREFIX .. ("Ignoring suggestions for %s - press this key again (or remove it from the Ignored Items list in Options) to see suggestions for it again."):format(link))
+    end
+    if RefreshIgnoredList then RefreshIgnoredList() end
+end
+
+BINDING_HEADER_AHQUICKSUGGEST = "AH QuickSuggest"
+BINDING_NAME_AHQUICKSUGGEST_TOGGLEIGNORE = "Ignore/Un-ignore Suggestions for Hovered Item"
+
+local suggestBindLoader = CreateFrame("Frame")
+suggestBindLoader:RegisterEvent("PLAYER_LOGIN")
+suggestBindLoader:SetScript("OnEvent", function()
+    if rootDB.defaultBindSet then return end
+    rootDB.defaultBindSet = true
+    if not GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE") then
+        SetBinding("INSERT", "AHQUICKSUGGEST_TOGGLEIGNORE")
+        SaveBindings(GetCurrentBindingSet())
+        print(PREFIX .. "Keybind set: hover any item and press INSERT to ignore/un-ignore suggestions for it. Change it anytime under Key Bindings > AH QuickSuggest, or this addon's Options panel.")
+    end
+end)
+
+-- ---------------------------------------------------------------------------
 -- Options panel (registered as its own sub-entry under AH QuickPost's
 -- category, same pattern as AH QuickMail's/AH QuickVendor's).
 -- ---------------------------------------------------------------------------
 local AddHelpText = AHQuickShared.AddHelpText
 local AddSeparator = AHQuickShared.AddSeparator
+
+local function CaptureKeyLabel(key)
+    return key or "Not Bound"
+end
+
+local function CountIgnored()
+    local n = 0
+    for _ in pairs(db.ignored) do n = n + 1 end
+    return n
+end
 
 local function BuildOptionsPanel()
     local outerPanel = CreateFrame("Frame")
@@ -473,7 +544,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Adds a bold, boxed tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable.")
+    subtitle:SetText("Adds a bold, boxed tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable. Don't want a suggestion on a specific item? Hover it and press the ignore key below - reversible any time.")
 
     local profileListText, RefreshProfiles = AHQuickShared.BuildProfileSection(panel, subtitle,
         "AHQuickSuggestProfileDropdown", "AHQUICKSUGGEST", "AH QuickSuggest",
@@ -499,6 +570,137 @@ local function BuildOptionsPanel()
 
     local toggleSep = AddSeparator(panel, toggleHelp)
 
+    -- Ignore key: same capture-UI pattern as AH QuickMail's/QuickVendor's
+    -- own flag-key controls.
+    local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    keyLabel:SetPoint("TOPLEFT", toggleSep, "BOTTOMLEFT", 0, -16)
+    keyLabel:SetText("Ignore key:")
+
+    local keyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    keyButton:SetSize(160, 24)
+    keyButton:SetPoint("LEFT", keyLabel, "RIGHT", 12, 0)
+    keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE")))
+
+    local captureFrame = CreateFrame("Frame", nil, panel)
+    captureFrame:Hide()
+    captureFrame:EnableKeyboard(true)
+    captureFrame:EnableMouse(true)
+    captureFrame:SetPropagateKeyboardInput(false)
+
+    local function StopCapture()
+        captureFrame:Hide()
+        keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE")))
+    end
+
+    local function ApplyKey(key)
+        local existing = GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE")
+        if existing then
+            SetBinding(existing, nil)
+        end
+        SetBinding(key, "AHQUICKSUGGEST_TOGGLEIGNORE")
+        SaveBindings(GetCurrentBindingSet())
+        StopCapture()
+    end
+
+    keyButton:SetScript("OnClick", function()
+        keyButton:SetText("Press a key...")
+        captureFrame:Show()
+    end)
+
+    captureFrame:SetScript("OnKeyDown", function(self, key)
+        if key == "ESCAPE" then
+            StopCapture()
+            return
+        end
+        if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL"
+            or key == "LALT" or key == "RALT" or key == "UNKNOWN" then
+            return
+        end
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyKey(prefix .. key)
+    end)
+
+    captureFrame:SetScript("OnMouseDown", function(self, button)
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyKey(prefix .. button)
+    end)
+
+    local clearKeyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clearKeyButton:SetSize(70, 24)
+    clearKeyButton:SetPoint("LEFT", keyButton, "RIGHT", 8, 0)
+    clearKeyButton:SetText("Clear")
+    clearKeyButton:SetScript("OnClick", function()
+        local existing = GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE")
+        if existing then
+            SetBinding(existing, nil)
+            SaveBindings(GetCurrentBindingSet())
+        end
+        StopCapture()
+    end)
+
+    local keyHelp = AddHelpText(panel, keyLabel,
+        "Hover any item, anywhere, and press this key to ignore or un-ignore suggestions for it specifically - reversible any time, here or with the same key.",
+        keyButton)
+
+    local keySep = AddSeparator(panel, keyHelp)
+
+    local ignoredLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    ignoredLabel:SetPoint("TOPLEFT", keySep, "BOTTOMLEFT", 0, -16)
+    ignoredLabel:SetText(("Ignored items (this profile): %d"):format(CountIgnored()))
+
+    local clearAllButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clearAllButton:SetSize(140, 24)
+    clearAllButton:SetPoint("LEFT", ignoredLabel, "RIGHT", 12, 0)
+    clearAllButton:SetText("Clear All Ignores")
+
+    local FLAGGED_LIST_ROW_HEIGHT = 26
+    local BASE_CONTENT_HEIGHT = 660
+    local function UpdateContentHeight()
+        SetContentHeight(BASE_CONTENT_HEIGHT + CountIgnored() * FLAGGED_LIST_ROW_HEIGHT)
+    end
+
+    StaticPopupDialogs["AHQUICKSUGGEST_CLEAR_IGNORES"] = {
+        text = "Clear all %d ignored item(s) for profile '%s'? Suggestions can show again for all of them.",
+        button1 = "Clear",
+        button2 = "Cancel",
+        OnAccept = function()
+            wipe(db.ignored)
+            ignoredLabel:SetText(("Ignored items (this profile): %d"):format(CountIgnored()))
+            if RefreshIgnoredList then RefreshIgnoredList() end
+            UpdateContentHeight()
+            print(PREFIX .. "Cleared all ignored items for this profile.")
+        end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    clearAllButton:SetScript("OnClick", function()
+        StaticPopup_Show("AHQUICKSUGGEST_CLEAR_IGNORES", CountIgnored(), AHQuickShared.GetActiveProfileName())
+    end)
+
+    local ignoredHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    ignoredHelp:SetPoint("TOPLEFT", ignoredLabel, "BOTTOMLEFT", 0, -10)
+    ignoredHelp:SetWidth(520)
+    ignoredHelp:SetJustifyH("LEFT")
+    ignoredHelp:SetText("Ignoring belongs to this profile, not any one character. Remove an item here (or press the ignore key on it again) to see suggestions for it once more.")
+
+    local ignoredListBottom
+    ignoredListBottom, RefreshIgnoredList = AHQuickShared.BuildFlaggedItemsSection(panel, ignoredHelp, {
+        displayName = "AH QuickSuggest",
+        getFlagged = function() return db.ignored end,
+        setFlag = function(itemID, value)
+            if value then db.ignored[itemID] = true else db.ignored[itemID] = nil end
+        end,
+        afterChange = function()
+            ignoredLabel:SetText(("Ignored items (this profile): %d"):format(CountIgnored()))
+            UpdateContentHeight()
+        end,
+    })
+
     local saveButton = CreateFrame("Button", nil, bottomBar, "UIPanelButtonTemplate")
     saveButton:SetSize(140, 26)
     saveButton:SetPoint("BOTTOMRIGHT", bottomBar, "BOTTOMRIGHT", -8, 5)
@@ -508,7 +710,7 @@ local function BuildOptionsPanel()
     end)
     saveButton:HookScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("The toggle above already saves as you set it - this just confirms it in chat.", nil, nil, nil, nil, true)
+        GameTooltip:SetText("The toggle and ignore list above already save as you set them - this just confirms it in chat.", nil, nil, nil, nil, true)
         GameTooltip:Show()
     end)
     saveButton:HookScript("OnLeave", function() GameTooltip:Hide() end)
@@ -516,11 +718,15 @@ local function BuildOptionsPanel()
     local function RefreshAll()
         RefreshProfiles()
         RefreshToggleButton()
+        keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE")))
+        ignoredLabel:SetText(("Ignored items (this profile): %d"):format(CountIgnored()))
+        RefreshIgnoredList()
+        UpdateContentHeight()
     end
     outerPanel:SetScript("OnShow", RefreshAll)
     RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile
 
-    SetContentHeight(420)
+    UpdateContentHeight()
 
     if Settings and Settings.RegisterCanvasLayoutSubcategory and AHQuickPost_OptionsCategory then
         local subcategory = Settings.RegisterCanvasLayoutSubcategory(AHQuickPost_OptionsCategory, outerPanel, outerPanel.name)
@@ -571,5 +777,6 @@ SlashCmdList["AHQUICKSUGGEST"] = function(msg)
     else
         print(PREFIX .. "Commands: /qs on | off | options")
         print(PREFIX .. "Hover gear in your own bags - a short suggestion line appears on its tooltip if it isn't a useful upgrade over what you have equipped.")
+        print(PREFIX .. ("Press %s on a hovered item to ignore/un-ignore suggestions for it specifically."):format(GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE") or "(unbound - set one in Options)"))
     end
 end

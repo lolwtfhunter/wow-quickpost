@@ -489,7 +489,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.19): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.20): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -757,6 +757,53 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   `SetWidth`/`SetHeight` for the 1px dimension. `BOX_PRESETS` no longer
   carries separate `bgR/bgG/bgB` fields - just `r/g/b`, now used for both
   the text color and the border color.
+- **v2.20: shrank the box further (smaller icons, smaller/non-header font)
+  after the user reported it still occasionally overlapping neighboring
+  tooltip lines, and asked for the text/icons to be smaller and more
+  subtle.** The action line's icon went from 16px to 13px, the header
+  line's brand icon from 14px to 11px, and the action text's font changed
+  from `GameTooltipHeaderText` (Blizzard's big item-name font) to an
+  explicit `actionFS:SetFont("Fonts\\FRIZQT__.TTF", 12, "OUTLINE")` - fixed
+  and modest, not tied to whatever size that named font object happens to
+  be. A long key hint (e.g. "(CTRL-CAPSLOCK)") at the old bigger size was
+  the main driver of the box's height, which is what was causing the
+  overlap - shrinking the font shrinks the box's own height calculation
+  too, since that's still derived from the actual FontString's rendered
+  `GetTop()`/`GetBottom()`, not a fixed constant. Padding was tightened to
+  match (`-8, 4` inset instead of `-10, 6`; `+8` instead of `+12` on
+  height; width inset `-20` instead of `-16`).
+- **v2.20: added a per-item "ignore" toggle** (`AHQuickSuggestDB`'s
+  `db.ignored[itemID] = true`), for items the user wants to keep without
+  ever getting a vendor/auction nudge about them, but doesn't want to
+  permanently exclude - pressing the same key again (or removing it from
+  the new "Ignored Items" list in Options) un-ignores it, so the
+  suggestion can come back later. This is deliberately a plain boolean
+  table on `AHQuickSuggestDB`'s own profile, *not* registered through
+  `AHQuickShared.RegisterFlagCategory`/`SetItemFlag` - that registry
+  enforces mutual exclusion (flagging for mail clears vendor and vice
+  versa), which is the wrong semantics here: ignoring a suggestion has
+  nothing to do with whether an item is flagged for mail/vendor, and
+  wiring it through that system would have wrongly entangled the two.
+  - `OnTooltipItem` checks `db.ignored[itemID]` right after the existing
+    already-flagged check, before any gear/non-gear logic runs - same
+    short-circuit shape as the flagged check.
+  - New keybind `AHQUICKSUGGEST_TOGGLEIGNORE` (default `INSERT`,
+    `AHQuickSuggest_ToggleIgnoreHoveredKey()` in `Bindings.xml`), same
+    "hover anywhere + press key" pattern and default-bind-once-at-login
+    logic (`rootDB.defaultBindSet`) as AH QuickMail's/QuickVendor's own
+    toggle-flag keys. This is AH QuickSuggest's first-ever keybind - the
+    file header comment's old "no keybind of its own" line was updated.
+  - Options panel gained a key-capture control (exact copy of AH
+    QuickVendor's own label/button/clear-button/capture-frame pattern) and
+    an "Ignored Items" list reusing
+    `AHQuickShared.BuildFlaggedItemsSection` directly - that helper only
+    needs a `getFlagged`/`setFlag` pair, it was never actually tied to the
+    exclusive-flag registry despite living right next to it, so it works
+    here with `getFlagged = function() return db.ignored end` and a
+    `setFlag` that just sets/clears the table entry. Content height is now
+    dynamic (`BASE_CONTENT_HEIGHT + CountIgnored() * FLAGGED_LIST_ROW_HEIGHT`,
+    same formula shape as AH QuickVendor's own flagged-list panel) instead
+    of the old fixed `420`.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
