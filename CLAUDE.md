@@ -480,16 +480,17 @@ Fixed by wrapping every panel's content in a real scroll frame:
   became visible, so `RefreshAll` would silently never run if left on
   `panel`.
 - A plain `Frame` doesn't auto-size to its children, so `content`'s height
-  has to be set by hand via `SetContentHeight(...)`, generously - AH
-  QuickPost uses a static estimate (no dynamically-sized content); AH
-  QuickMail/QuickVendor recompute it (`BASE_CONTENT_HEIGHT +
-  CountFlagged() * FLAGGED_LIST_ROW_HEIGHT`) every time the flagged list's
-  item count changes, since that's the one part of those two panels whose
-  size varies. These constants are estimates, not measured - if a panel's
-  content still looks clipped or has excessive empty scroll space, bump
-  the relevant constant rather than re-deriving it from first principles.
+  has to be set by hand via `SetContentHeight(...)`, generously. All four
+  panels now use a single flat `CONTENT_HEIGHT` constant (no dynamic
+  recompute) - as of v2.22, the flagged/ignored item list itself lives in
+  its own fixed-height nested scroll box (see
+  `Shared.BuildFlaggedItemsSection` below), so it no longer affects the
+  outer panel's own required height the way it used to. These constants
+  are estimates, not measured - if a panel's content still looks clipped
+  or has excessive empty scroll space, bump the relevant constant rather
+  than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.21): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.22): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -822,6 +823,71 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   same knobs rather than redesigning the approach again - it's proven
   reliable (no leaking, no muddiness) across v2.19-2.21, just needs
   continued fine-tuning on the "how big" question.
+- **v2.22: Auction House suggestions now show a vendor-vs-auction price
+  difference (+/- gold/silver/copper).** `AHQuickPost.lua`'s own
+  `GetScannedPrice(link, itemID)` (Auctionator's last-scanned price first,
+  Auctioneer's market value next, AH QuickPost's own standalone live AH
+  scan last - whichever's available, read-only, no undercut applied) is
+  now also exposed as `AHQuickShared.GetMarketPrice`, assigned right after
+  `GetScannedPrice`'s own definition in `AHQuickPost.lua` - that file loads
+  before `AHQuickSuggest.lua` per the `.toc` order, so by the time
+  `AHQuickSuggest.lua` runs, `AHQuickShared.GetMarketPrice` already exists.
+  This is the same pattern `RegisterFlagCategory` already uses (a
+  later-loading file adding a field onto the already-created
+  `AHQuickShared` table at its *own* load time, not `AHQuickShared.lua`'s).
+  `AHQuickSuggest.lua`'s new `BuildPriceDiff(link, itemID, vendorPrice)`
+  calls it, subtracts the vendor sell price (already read via
+  `GetItemInfo`), and formats the result with its own small
+  `FormatMoneyAbs` (same shape as `AHQuickPost.lua`'s `FormatMoney`, kept
+  as its own per-file copy rather than shared, per this project's
+  established convention for utilities this small). No data for an item
+  (neither addon installed, nothing scanned/cached yet) just omits the
+  diff row entirely rather than showing a wrong or fake number - this is
+  deliberately best-effort, not guaranteed. Soulbound items never get a
+  diff (there's no Auction House alternative to compare against for them).
+  - `AHQuickShared.AddBoxedTooltipLine` gained an optional 5th parameter,
+    `diff = { label, text, isGood }`, rendered as a real
+    `tooltip:AddDoubleLine(label, text, ...)` row - a left-aligned label
+    and a right-aligned value, which is the native Blizzard mechanism for
+    a two-column tooltip row (`_G[tooltipName.."TextRight"..idx]` for the
+    right column), not a hand-positioned texture. `isGood` picks green
+    (auction beats vendor) vs. red (vendor wins) for the value's color.
+  - The box's width calculation branches on whether a diff row is present:
+    with one, it spans the tooltip's own full width (`tooltip:GetWidth()`
+    already grew to fit the double-line's right column by the time this
+    runs, since `tooltip:Show()` happens after all three lines are added -
+    the box width just tracks that) instead of hugging the header/action
+    text's own narrower width like the plain two-line box does. The user
+    asked for this explicitly - a label-plus-right-aligned-value row needs
+    the extra horizontal room a hugged box doesn't have.
+- **v2.22: the flagged/ignored item list itself (AH QuickMail, AH
+  QuickVendor, AH QuickSuggest's Options panels) moved into a nested,
+  fixed-height scroll box with its own scrollbar** -
+  `Shared.BuildFlaggedItemsSection` now builds a `BackdropTemplate` frame
+  (`listFrame`, fixed `180px` tall) containing its own `ScrollFrame`
+  (`listScroll`/`listContent`), and item rows parent into `listContent`
+  instead of directly into the outer options panel. Before this, a long
+  list (the user's screenshot showed AH QuickMail with 68 flagged items)
+  made the *entire* panel one continuously growing single scroll list -
+  reported by the user as something they didn't want. Now the box's own
+  height never changes; only `listContent`'s height (the nested scroll
+  child) grows/shrinks with item count, clipped to the fixed box via the
+  scrollframe. `footerAnchor` (what callers anchor their next UI element,
+  e.g. Save Settings, below) is anchored once to `listFrame`'s own bottom
+  edge at panel-build time and never needs to move again - which let all
+  three callers (`AHQuickMail.lua`, `AHQuickVendor.lua`,
+  `AHQuickSuggest.lua`) drop their old
+  `BASE_CONTENT_HEIGHT + Count() * FLAGGED_LIST_ROW_HEIGHT` dynamic
+  outer-panel height calc entirely, in favor of one flat constant
+  (`CONTENT_HEIGHT`) that no longer needs recomputing on every
+  flag/ignore change. Row layout changed to fit inside the narrower nested
+  box without any piece poking outside the scrollframe's own clip rect:
+  the remove button is now anchored to `row.frame`'s own right edge (it
+  used to sit outside `row.frame`, anchored to its right), and the item
+  name `FontString` is two-point anchored between the icon and the button
+  (`SetPoint("LEFT", icon, ...)` + `SetPoint("RIGHT", removeButton, ...)`)
+  instead of a fixed `SetWidth`, so it always fits the available gap
+  exactly regardless of the exact box width chosen.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

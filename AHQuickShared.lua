@@ -711,7 +711,14 @@ local BOX_PANEL_R, BOX_PANEL_G, BOX_PANEL_B, BOX_PANEL_A = 0.13, 0.13, 0.15, 0.9
 local BRAND_HEADER = "|TInterface\\Icons\\INV_Misc_PocketWatch_01:10:10:0:0|t AH QuickPost"
 local BRAND_R, BRAND_G, BRAND_B = 0.2, 1.0, 0.6
 
-function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
+-- `diff`, when given, is `{ label = "vs. Vendor:", text = "+2g 15s 40c",
+-- isGood = true/false }` - an extra right-aligned value row (gold/silver/
+-- copper price difference) under the action line. Real two-column tooltip
+-- rows (`AddDoubleLine`) rather than hand-positioned textures, since that's
+-- the native way to get a right-aligned value next to a left-aligned label
+-- in a GameTooltip - and it's also what makes the tooltip itself widen to
+-- fit the value, which the box width then tracks (see below).
+function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     local preset = BOX_PRESETS[presetName]
     if not preset then return end
 
@@ -721,8 +728,22 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
     local actionIdx = tooltip:NumLines() + 1
     tooltip:AddLine(("|T%s:12:12:0:0|t %s"):format(icon, text))
 
+    local diffIdx
+    if diff and diff.label and diff.text then
+        diffIdx = tooltip:NumLines() + 1
+        local vr, vg, vb
+        if diff.isGood then
+            vr, vg, vb = 0.3, 1.0, 0.3
+        else
+            vr, vg, vb = 1.0, 0.45, 0.35
+        end
+        tooltip:AddDoubleLine(diff.label, diff.text, 0.8, 0.8, 0.8, vr, vg, vb)
+    end
+
     local headerFS = _G[tooltip:GetName() .. "TextLeft" .. headerIdx]
     local actionFS = _G[tooltip:GetName() .. "TextLeft" .. actionIdx]
+    local diffLeftFS = diffIdx and _G[tooltip:GetName() .. "TextLeft" .. diffIdx]
+    local diffRightFS = diffIdx and _G[tooltip:GetName() .. "TextRight" .. diffIdx]
     if headerFS then
         headerFS:SetFont("Fonts\\FRIZQT__.TTF", 10)
     end
@@ -735,24 +756,38 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
         actionFS:SetFont("Fonts\\FRIZQT__.TTF", 11, "OUTLINE")
         actionFS:SetTextColor(preset.r, preset.g, preset.b)
     end
+    if diffLeftFS then diffLeftFS:SetFont("Fonts\\FRIZQT__.TTF", 10) end
+    if diffRightFS then diffRightFS:SetFont("Fonts\\FRIZQT__.TTF", 10, "OUTLINE") end
 
     tooltip:Show() -- finalize layout (width/height) now that the font is set
 
     if headerFS and actionFS then
-        -- Hug the wider of the two lines' own rendered text width, rather
-        -- than spanning the tooltip's full width - a full-width banner
-        -- read as oversized for a short one-or-two-word message (reported
-        -- by the user with a screenshot), and a narrower box also means
-        -- less chance of its edge brushing up against whatever other
-        -- addons put on the lines just above/below it.
-        local contentWidth = math.max(headerFS:GetStringWidth() or 0, actionFS:GetStringWidth() or 0)
-        local width = math.min(contentWidth + 34, (tooltip:GetWidth() or 200) - 16)
-        -- Spans from the header line's top down through the action line's
-        -- bottom - both are real on-screen coordinates in the same space
-        -- (both are descendants of `tooltip`), so this covers exactly the
-        -- two lines regardless of font size/wrapping, no anchor-conflict
+        local bottomFS = diffLeftFS or actionFS
+        local width
+        if diffIdx then
+            -- A price-diff row needs room for both a left-aligned label and
+            -- a right-aligned value, so hugging just the header/action
+            -- text's own width (like the plain two-line box below) isn't
+            -- enough - span the tooltip's own width instead. AddDoubleLine
+            -- already widened the tooltip to fit the value above, so this
+            -- naturally grows the box to match.
+            width = (tooltip:GetWidth() or 200) - 16
+        else
+            -- Hug the wider of the two lines' own rendered text width,
+            -- rather than spanning the tooltip's full width - a full-width
+            -- banner read as oversized for a short one-or-two-word message
+            -- (reported by the user with a screenshot), and a narrower box
+            -- also means less chance of its edge brushing up against
+            -- whatever other addons put on the lines just above/below it.
+            local contentWidth = math.max(headerFS:GetStringWidth() or 0, actionFS:GetStringWidth() or 0)
+            width = math.min(contentWidth + 34, (tooltip:GetWidth() or 200) - 16)
+        end
+        -- Spans from the header line's top down through the last line's
+        -- bottom - all real on-screen coordinates in the same space (all
+        -- descendants of `tooltip`), so this covers exactly the box's own
+        -- lines regardless of font size/wrapping, no anchor-conflict
         -- juggling needed.
-        local height = (headerFS:GetTop() - actionFS:GetBottom()) + 6
+        local height = (headerFS:GetTop() - bottomFS:GetBottom()) + 6
 
         local bg = tooltip.AHQuickBoxBG
         if not bg then
@@ -880,16 +915,50 @@ function Shared.BuildFlaggedItemsSection(panel, anchorTo, opts)
         "Shift-click an item (or paste its link) into this box, or type its item ID, then click Add. Removing an item here only un-flags it - it doesn't destroy or move the item itself.",
         nil)
 
-    local listAnchor = CreateFrame("Frame", nil, panel)
-    listAnchor:SetSize(1, 1)
-    listAnchor:SetPoint("TOPLEFT", addHelp, "BOTTOMLEFT", 0, -10)
+    -- Nested, fixed-height scroll box for the list itself - without this, a
+    -- long flagged/ignored list made the whole Options panel one
+    -- continuously growing scroll list (reported by the user with a
+    -- screenshot showing 68 flagged items stretching the Mail panel well
+    -- past the screen). A small fixed box with its own scrollbar keeps
+    -- everything below it (Save Settings, etc.) at a constant position no
+    -- matter how long the list gets.
+    local LIST_BOX_HEIGHT = 180
+    local LIST_CONTENT_WIDTH = 480
+    local LIST_ROW_STRIDE = 24
 
-    local emptyText = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    local listFrame = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+    listFrame:SetPoint("TOPLEFT", addHelp, "BOTTOMLEFT", 0, -10)
+    listFrame:SetSize(LIST_CONTENT_WIDTH + 38, LIST_BOX_HEIGHT)
+    listFrame:SetBackdrop({
+        bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    listFrame:SetBackdropColor(0, 0, 0, 0.35)
+    listFrame:SetBackdropBorderColor(0.5, 0.5, 0.5, 1)
+
+    local listScroll = CreateFrame("ScrollFrame", nil, listFrame, "UIPanelScrollFrameTemplate")
+    listScroll:SetPoint("TOPLEFT", listFrame, "TOPLEFT", 6, -6)
+    listScroll:SetPoint("BOTTOMRIGHT", listFrame, "BOTTOMRIGHT", -28, 6)
+
+    local listContent = CreateFrame("Frame", nil, listScroll)
+    listContent:SetSize(LIST_CONTENT_WIDTH, 1)
+    listScroll:SetScrollChild(listContent)
+
+    local listAnchor = CreateFrame("Frame", nil, listContent)
+    listAnchor:SetSize(1, 1)
+    listAnchor:SetPoint("TOPLEFT", listContent, "TOPLEFT", 0, 0)
+
+    local emptyText = listContent:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     emptyText:SetPoint("TOPLEFT", listAnchor, "BOTTOMLEFT", 0, 0)
     emptyText:SetText("  (none flagged)")
 
+    -- Fixed position (the box above it never changes size) - callers no
+    -- longer need to recompute their own panel height as the list grows.
     local footerAnchor = CreateFrame("Frame", nil, panel)
     footerAnchor:SetSize(1, 1)
+    footerAnchor:SetPoint("TOPLEFT", listFrame, "BOTTOMLEFT", 0, -12)
 
     local rows = {}
     local pendingItemIDs = {}
@@ -908,19 +977,19 @@ function Shared.BuildFlaggedItemsSection(panel, anchorTo, opts)
         local row = rows[i]
         if row then return row end
         row = {}
-        row.frame = CreateFrame("Frame", nil, panel)
-        row.frame:SetSize(540, 20)
+        row.frame = CreateFrame("Frame", nil, listContent)
+        row.frame:SetSize(LIST_CONTENT_WIDTH, 20)
         row.icon = row.frame:CreateTexture(nil, "ARTWORK")
         row.icon:SetSize(16, 16)
         row.icon:SetPoint("LEFT", row.frame, "LEFT", 0, 0)
-        row.text = row.frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-        row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
-        row.text:SetJustifyH("LEFT")
-        row.text:SetWidth(420)
-        row.removeButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+        row.removeButton = CreateFrame("Button", nil, row.frame, "UIPanelButtonTemplate")
         row.removeButton:SetSize(22, 20)
         row.removeButton:SetText("x")
-        row.removeButton:SetPoint("LEFT", row.frame, "RIGHT", 4, 0)
+        row.removeButton:SetPoint("RIGHT", row.frame, "RIGHT", 0, 0)
+        row.text = row.frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+        row.text:SetPoint("RIGHT", row.removeButton, "LEFT", -6, 0)
+        row.text:SetJustifyH("LEFT")
         row.frame:EnableMouse(true)
         row.frame:SetScript("OnEnter", function(self)
             if row.link then
@@ -971,13 +1040,15 @@ function Shared.BuildFlaggedItemsSection(panel, anchorTo, opts)
             rows[i].frame:Hide()
         end
 
-        footerAnchor:ClearAllPoints()
+        -- listContent's own height (the nested scrollframe's scroll child,
+        -- not the outer panel) - footerAnchor below the fixed-size listFrame
+        -- never needs to move as this changes.
         if #itemIDs == 0 then
             emptyText:Show()
-            footerAnchor:SetPoint("TOPLEFT", emptyText, "BOTTOMLEFT", 0, -8)
+            listContent:SetHeight(30)
         else
             emptyText:Hide()
-            footerAnchor:SetPoint("TOPLEFT", prevAnchor, "BOTTOMLEFT", 0, -8)
+            listContent:SetHeight(4 + (#itemIDs * LIST_ROW_STRIDE) + 4)
         end
     end
 

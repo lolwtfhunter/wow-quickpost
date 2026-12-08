@@ -436,6 +436,12 @@ local function GetScannedPrice(link, itemID)
     return nil, nil
 end
 
+-- Exposed read-only for AH QuickSuggest's own vendor-vs-auction price-diff
+-- line (this file loads before it per the .toc order) - same lookup used
+-- for posting, just without the undercut applied, since a suggestion isn't
+-- posting anything.
+AHQuickShared.GetMarketPrice = GetScannedPrice
+
 local function UndercutPrice(price)
     local target = price - (db.undercut or 1)
     local normalized = NormalizePrice(target)

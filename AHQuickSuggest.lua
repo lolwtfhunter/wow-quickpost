@@ -403,12 +403,49 @@ end
 -- text. Same preset system AH QuickMail's/QuickVendor's own flagged lines
 -- use, so all three read as one consistent, bold family.
 -- ---------------------------------------------------------------------------
-local function AddSuggestionLine(tooltip, isSoulbound, key)
+-- Gold/silver/copper text for an already-non-negative amount - mirrors
+-- AHQuickPost.lua's own FormatMoney (not shared; see this project's
+-- convention of a small per-file copy over a cross-file dependency for
+-- utilities this tiny).
+local function FormatMoneyAbs(copper)
+    copper = math.floor((copper or 0) + 0.5)
+    local gold = math.floor(copper / 10000)
+    local silver = math.floor((copper % 10000) / 100)
+    local cop = copper % 100
+    local parts = {}
+    if gold > 0 then table.insert(parts, gold .. "g") end
+    if gold > 0 or silver > 0 then table.insert(parts, silver .. "s") end
+    table.insert(parts, cop .. "c")
+    return table.concat(parts, " ")
+end
+
+-- Per-unit Auction House price (whichever of Auctionator/Auctioneer/this
+-- addon's own live scan AH QuickPost already has data for - see
+-- AHQuickPost.lua's GetScannedPrice, exposed read-only as
+-- AHQuickShared.GetMarketPrice) minus the vendor sell price, so the
+-- Auction House suggestion can show whether - and by how much - it's
+-- actually worth more there. Soulbound items never call this: there's no
+-- Auction House alternative to compare against for those.
+local function BuildPriceDiff(link, itemID, vendorPrice)
+    if not (AHQuickShared.GetMarketPrice and vendorPrice and vendorPrice > 0) then return nil end
+    local ahPrice = AHQuickShared.GetMarketPrice(link, itemID)
+    if not ahPrice or ahPrice <= 0 then return nil end
+    local diff = ahPrice - vendorPrice
+    local sign = diff >= 0 and "+" or "-"
+    return {
+        label = "vs. Vendor:",
+        text = sign .. FormatMoneyAbs(math.abs(diff)),
+        isGood = diff >= 0,
+    }
+end
+
+local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPrice)
     if isSoulbound then
         AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Misc_Coin_02",
             ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""))
     else
-        AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Suggestion: Auction House")
+        local diff = BuildPriceDiff(link, itemID, sellPrice)
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Suggestion: Auction House", diff)
     end
 end
 
@@ -446,7 +483,7 @@ local function OnTooltipItem(tooltip)
     if slotIDs then
         -- Real equippable gear - compare it against what's equipped.
         if not IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID) then return end
-        AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key)
+        AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key, link, itemID, sellPrice)
     else
         -- Non-gear (trade goods, consumables, junk, tabards, bags, etc.) -
         -- there's no "upgrade" concept here, just a nudge to flag it one way
@@ -456,7 +493,7 @@ local function OnTooltipItem(tooltip)
         -- flagging it either way).
         if itemClassID == QUEST_ITEM_CLASS_ID then return end
         if not sellPrice or sellPrice <= 0 then return end
-        AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key)
+        AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key, link, itemID, sellPrice)
     end
 end
 
@@ -544,7 +581,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Adds a bold, boxed tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable. Don't want a suggestion on a specific item? Hover it and press the ignore key below - reversible any time.")
+    subtitle:SetText("Adds a bold, boxed tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable. An Auction House suggestion also shows how it compares to the vendor price (+/- gold) whenever Auctionator, Auctioneer, or AH QuickPost's own live price scan already has data for that item. Don't want a suggestion on a specific item? Hover it and press the ignore key below - reversible any time.")
 
     local profileListText, RefreshProfiles = AHQuickShared.BuildProfileSection(panel, subtitle,
         "AHQuickSuggestProfileDropdown", "AHQUICKSUGGEST", "AH QuickSuggest",
@@ -659,10 +696,12 @@ local function BuildOptionsPanel()
     clearAllButton:SetPoint("LEFT", ignoredLabel, "RIGHT", 12, 0)
     clearAllButton:SetText("Clear All Ignores")
 
-    local FLAGGED_LIST_ROW_HEIGHT = 26
-    local BASE_CONTENT_HEIGHT = 660
+    -- The ignored list itself now lives in its own fixed-height nested
+    -- scroll box (see AHQuickShared.BuildFlaggedItemsSection), so this no
+    -- longer needs to grow with the ignored count like it used to.
+    local CONTENT_HEIGHT = 420
     local function UpdateContentHeight()
-        SetContentHeight(BASE_CONTENT_HEIGHT + CountIgnored() * FLAGGED_LIST_ROW_HEIGHT)
+        SetContentHeight(CONTENT_HEIGHT)
     end
 
     StaticPopupDialogs["AHQUICKSUGGEST_CLEAR_IGNORES"] = {

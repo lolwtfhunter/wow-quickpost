@@ -235,7 +235,12 @@ else's gear, only items you actually own right now.
     QuickVendor flag key, if one's bound) - they can't be posted to the
     Auction House anyway.
   - **Unbound/sellable** items show "Suggestion: Auction House" instead -
-    it's worth more there than at a vendor.
+    it's worth more there than at a vendor. If Auctionator, Auctioneer, or
+    AH QuickPost's own live price scan already has price data for that
+    item, a second line shows exactly how much more (or less) it's worth
+    there vs. vendoring it, e.g. "vs. Vendor: +2g 15s 40c" in green (worth
+    more at auction) or red (worth less). No data yet for that item? The
+    line just doesn't show - never a guessed or fake number.
 - **Equippable gear**: only suggested if it's not a useful upgrade over
   what's in the matching slot(s). "Useful upgrade" is a heuristic, not a
   guarantee: item level, plus a stat comparison weighted toward whichever

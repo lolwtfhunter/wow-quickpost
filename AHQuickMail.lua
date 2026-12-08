@@ -716,12 +716,13 @@ local function BuildOptionsPanel()
     flaggedHelp:SetText("Flags belong to this profile, not any one character - every character on it shares the exact same flagged list, which persists across sessions and reloads/updates until you (or Clear All Flags) remove something.")
 
     -- A plain Frame doesn't auto-size to its children, so the scrollable
-    -- content's height has to be kept up to date by hand, generously -
-    -- the flagged list is the only part of this panel whose size varies.
-    local FLAGGED_LIST_ROW_HEIGHT = 26
-    local BASE_CONTENT_HEIGHT = 760
+    -- content's height has to be kept up to date by hand - but the flagged
+    -- list itself now lives in its own fixed-height nested scroll box (see
+    -- AHQuickShared.BuildFlaggedItemsSection), so this no longer needs to
+    -- grow with the flagged count like it used to.
+    local CONTENT_HEIGHT = 480
     local function UpdateContentHeight()
-        SetContentHeight(BASE_CONTENT_HEIGHT + CountFlagged() * FLAGGED_LIST_ROW_HEIGHT)
+        SetContentHeight(CONTENT_HEIGHT)
     end
 
     local flaggedListBottom
