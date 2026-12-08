@@ -489,7 +489,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.18): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.19): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -723,6 +723,40 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     with the user - no new "Auction" flag category exists or was wanted;
     posting is still immediate via AH QuickPost's own keybind, never
     flag-based).
+- **v2.19: fixed a real bug - the box could leak onto completely unrelated
+  tooltips (world map travel-route waypoints, reported by the user with a
+  screenshot; the same gap could equally affect a unit/spell/anything-else
+  tooltip).** Root cause: `tooltip.AHQuickBoxBG` and its border textures
+  are plain regions parented directly to `GameTooltip`, which Blizzard's
+  own `ClearLines()` (called before populating *any* new tooltip content,
+  not just items) does not know to hide - and since the background was
+  anchored *live* to a `GameTooltipTextLeftN` FontString that Blizzard
+  reuses across totally different tooltip content, it kept visually
+  following that FontString's new position once shown. The previous
+  cleanup hook only ran via the item-only `TooltipDataProcessor` postcall,
+  so it never fired for a non-item tooltip. Fixed by hooking
+  `GameTooltip:HookScript("OnTooltipCleared", HideBoxedTooltipLineByDefault)`
+  instead - `OnTooltipCleared` is the event Blizzard fires on every
+  `ClearLines()` call, for every tooltip type, and has existed since
+  Vanilla, so this is the correct general-purpose hook point rather than
+  one that happened to work for items. **Lesson: any custom region/frame
+  parented directly to GameTooltip needs its hide-by-default cleanup tied
+  to `OnTooltipCleared` (or `OnHide`, for the fully-closed case), never to
+  a tooltip-type-specific postcall - the postcall is fine for deciding
+  when to *show* something, but it is the wrong signal for *when to stop*
+  showing it.**
+- **v2.19: also fixed the box looking "muddy"/unpolished** (reported with
+  a screenshot) - the v2.17/2.18 background was a flat tint of the preset
+  color at low opacity, which read as a smear rather than a clean card.
+  Replaced with a neutral, slightly-lighter-than-the-tooltip panel color
+  (`BOX_PANEL_R/G/B/A`, same for every preset) plus a thin 1px border in
+  the preset's own color on all four edges (`Edge(...)`, four cached
+  textures per tooltip - `AHQuickBoxEdgeTop/Bottom/Left/Right`), each
+  anchored to the background texture's own corners via two-point
+  TOPLEFT/TOPRIGHT- or TOPLEFT/BOTTOMLEFT-style anchors plus an explicit
+  `SetWidth`/`SetHeight` for the 1px dimension. `BOX_PRESETS` no longer
+  carries separate `bgR/bgG/bgB` fields - just `r/g/b`, now used for both
+  the text color and the border color.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

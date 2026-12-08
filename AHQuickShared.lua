@@ -674,21 +674,34 @@ end
 -- - not a separate frame anchored outside the tooltip, so there's nothing
 -- for another addon's own tooltip attachment to collide with.
 --
--- The background texture is cached on the tooltip itself
--- (`tooltip.AHQuickBoxBG`) and reused across calls - safe because flagging
--- is mutually exclusive and a suggestion never fires on an already-flagged
--- item, so at most one of the three modules ever wants to show a box for
--- a given item. A separate hook below (registered here, so it runs before
--- AH QuickMail/QuickVendor/QuickSuggest's own hooks - file load order is
--- Shared, Mail, Vendor, Suggest) hides it by default on every item so a
--- module that has nothing to say for the current item never leaves a
--- stale box from the previous one behind.
+-- The background/border textures are cached on the tooltip itself
+-- (`tooltip.AHQuickBoxXxx`) and reused across calls - safe because
+-- flagging is mutually exclusive and a suggestion never fires on an
+-- already-flagged item, so at most one of the three modules ever wants to
+-- show a box for a given item. `HideBoxedTooltipLineByDefault` below hides
+-- them by default, hooked to GameTooltip's `OnTooltipCleared` - the event
+-- Blizzard fires on *every* `ClearLines()` call, i.e. every time the
+-- tooltip is about to show new content of ANY kind, not just an item.
+-- That's deliberate, not incidental: these are plain textures parented
+-- directly to GameTooltip, not something Blizzard's own `ClearLines()`
+-- knows to hide - a custom texture persists (and, since it's anchored
+-- live to a reused `GameTooltipTextLeftN` FontString, visually follows
+-- that FontString's new position) across unrelated tooltips unless we
+-- explicitly hide it ourselves. Originally this was only hooked to the
+-- item-only `TooltipDataProcessor` postcall, which meant the box could be
+-- left showing - and visibly drift onto - a later *non-item* tooltip (a
+-- world map travel-route waypoint, reported by the user with a
+-- screenshot, but the same gap could affect a unit tooltip, a spell
+-- tooltip, etc.). `OnTooltipCleared` has existed since Vanilla and covers
+-- every tooltip type, so this is the correct general-purpose hook point,
+-- not a narrower one that happens to work for items.
 -- ---------------------------------------------------------------------------
 local BOX_PRESETS = {
-    mail    = { r = 1.00, g = 0.82, b = 0.10, bgR = 0.35, bgG = 0.28, bgB = 0.00 },
-    vendor  = { r = 1.00, g = 0.50, b = 0.15, bgR = 0.35, bgG = 0.16, bgB = 0.02 },
-    auction = { r = 0.55, g = 0.80, b = 1.00, bgR = 0.03, bgG = 0.16, bgB = 0.35 },
+    mail    = { r = 1.00, g = 0.82, b = 0.10 },
+    vendor  = { r = 1.00, g = 0.50, b = 0.15 },
+    auction = { r = 0.55, g = 0.80, b = 1.00 },
 }
+local BOX_PANEL_R, BOX_PANEL_G, BOX_PANEL_B, BOX_PANEL_A = 0.13, 0.13, 0.15, 0.92
 
 -- A fixed "AH QuickPost" title line sits above the actual message inside
 -- every box, same brand color regardless of preset - the point is to make
@@ -718,36 +731,60 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
     tooltip:Show() -- finalize layout (width/height) now that the bigger font is set
 
     if headerFS and actionFS then
-        local bg = tooltip.AHQuickBoxBG
-        if not bg then
-            bg = tooltip:CreateTexture(nil, "BACKGROUND")
-            tooltip.AHQuickBoxBG = bg
-        end
-        bg:SetColorTexture(preset.bgR, preset.bgG, preset.bgB, 0.55)
-        bg:ClearAllPoints()
-        bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -10, 5)
+        local width = math.max(100, (tooltip:GetWidth() or 200) - 16)
         -- Spans from the header line's top down through the action line's
         -- bottom - both are real on-screen coordinates in the same space
         -- (both are descendants of `tooltip`), so this covers exactly the
         -- two lines regardless of font size/wrapping, no anchor-conflict
         -- juggling needed.
-        local height = (headerFS:GetTop() - actionFS:GetBottom()) + 10
-        bg:SetSize(math.max(100, (tooltip:GetWidth() or 200) - 16), height)
+        local height = (headerFS:GetTop() - actionFS:GetBottom()) + 12
+
+        local bg = tooltip.AHQuickBoxBG
+        if not bg then
+            bg = tooltip:CreateTexture(nil, "BACKGROUND")
+            tooltip.AHQuickBoxBG = bg
+        end
+        -- A neutral, slightly-lighter-than-the-tooltip panel color, the
+        -- same for every preset - a flat tint of the preset color here
+        -- read as a muddy smear (reported by the user with a screenshot)
+        -- rather than a clean card. The preset color instead goes on a
+        -- thin border below, which is what actually reads as "boxed".
+        bg:SetColorTexture(BOX_PANEL_R, BOX_PANEL_G, BOX_PANEL_B, BOX_PANEL_A)
+        bg:ClearAllPoints()
+        bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -10, 6)
+        bg:SetSize(width, height)
         bg:Show()
+
+        local function Edge(key, point1, point2, w, h)
+            local edge = tooltip[key]
+            if not edge then
+                edge = tooltip:CreateTexture(nil, "BORDER")
+                tooltip[key] = edge
+            end
+            edge:SetColorTexture(preset.r, preset.g, preset.b, 0.9)
+            edge:ClearAllPoints()
+            edge:SetPoint(point1, bg, point1, 0, 0)
+            edge:SetPoint(point2, bg, point2, 0, 0)
+            if w then edge:SetWidth(w) end
+            if h then edge:SetHeight(h) end
+            edge:Show()
+        end
+        Edge("AHQuickBoxEdgeTop", "TOPLEFT", "TOPRIGHT", nil, 1)
+        Edge("AHQuickBoxEdgeBottom", "BOTTOMLEFT", "BOTTOMRIGHT", nil, 1)
+        Edge("AHQuickBoxEdgeLeft", "TOPLEFT", "BOTTOMLEFT", 1, nil)
+        Edge("AHQuickBoxEdgeRight", "TOPRIGHT", "BOTTOMRIGHT", 1, nil)
     end
 end
 
 local function HideBoxedTooltipLineByDefault(tooltip)
     if tooltip.AHQuickBoxBG then tooltip.AHQuickBoxBG:Hide() end
+    if tooltip.AHQuickBoxEdgeTop then tooltip.AHQuickBoxEdgeTop:Hide() end
+    if tooltip.AHQuickBoxEdgeBottom then tooltip.AHQuickBoxEdgeBottom:Hide() end
+    if tooltip.AHQuickBoxEdgeLeft then tooltip.AHQuickBoxEdgeLeft:Hide() end
+    if tooltip.AHQuickBoxEdgeRight then tooltip.AHQuickBoxEdgeRight:Hide() end
 end
 
-if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
-    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip)
-        if tooltip == GameTooltip then HideBoxedTooltipLineByDefault(tooltip) end
-    end)
-elseif GameTooltip.HasScript and GameTooltip:HasScript("OnTooltipSetItem") then
-    GameTooltip:HookScript("OnTooltipSetItem", HideBoxedTooltipLineByDefault)
-end
+GameTooltip:HookScript("OnTooltipCleared", HideBoxedTooltipLineByDefault)
 
 -- ---------------------------------------------------------------------------
 -- Flagged Items list: a clean list of every currently flagged item (icon +
