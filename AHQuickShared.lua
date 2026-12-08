@@ -722,6 +722,11 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     local preset = BOX_PRESETS[presetName]
     if not preset then return end
 
+    -- Captured before adding anything, so the box height below can be
+    -- measured as "how much did the tooltip's own total height grow from
+    -- just these lines" - see the note by `height` further down for why.
+    local heightBefore = tooltip:GetHeight() or 0
+
     tooltip:AddLine(" ")
     local headerIdx = tooltip:NumLines() + 1
     tooltip:AddLine(BRAND_HEADER, BRAND_R, BRAND_G, BRAND_B)
@@ -762,32 +767,25 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     tooltip:Show() -- finalize layout (width/height) now that the font is set
 
     if headerFS and actionFS then
-        local bottomFS = diffLeftFS or actionFS
-        local width
-        if diffIdx then
-            -- A price-diff row needs room for both a left-aligned label and
-            -- a right-aligned value, so hugging just the header/action
-            -- text's own width (like the plain two-line box below) isn't
-            -- enough - span the tooltip's own width instead. AddDoubleLine
-            -- already widened the tooltip to fit the value above, so this
-            -- naturally grows the box to match.
-            width = (tooltip:GetWidth() or 200) - 16
-        else
-            -- Hug the wider of the two lines' own rendered text width,
-            -- rather than spanning the tooltip's full width - a full-width
-            -- banner read as oversized for a short one-or-two-word message
-            -- (reported by the user with a screenshot), and a narrower box
-            -- also means less chance of its edge brushing up against
-            -- whatever other addons put on the lines just above/below it.
-            local contentWidth = math.max(headerFS:GetStringWidth() or 0, actionFS:GetStringWidth() or 0)
-            width = math.min(contentWidth + 34, (tooltip:GetWidth() or 200) - 16)
-        end
-        -- Spans from the header line's top down through the last line's
-        -- bottom - all real on-screen coordinates in the same space (all
-        -- descendants of `tooltip`), so this covers exactly the box's own
-        -- lines regardless of font size/wrapping, no anchor-conflict
-        -- juggling needed.
-        local height = (headerFS:GetTop() - bottomFS:GetBottom()) + 6
+        -- Always the tooltip's own full width now, for every box (plain
+        -- "Flagged for..." lines included) - the user asked for the
+        -- flagged-item boxes to look uniform with the (necessarily wider,
+        -- to fit a right-aligned value) suggestion boxes, rather than some
+        -- boxes hugging their own short content and others spanning wide.
+        local width = (tooltip:GetWidth() or 200) - 16
+        -- Measured as how much the tooltip's own total height grew from
+        -- adding just these 2-3 lines, rather than
+        -- `headerFS:GetTop() - bottomFS:GetBottom()` - that measurement
+        -- undercounted the box height whenever a diff row was present
+        -- (reported by the user with screenshots showing the border
+        -- ending right after the action line, with the diff row rendering
+        -- below/outside it) - `AddDoubleLine` rows don't reliably report
+        -- the same bottom-edge coordinate via their own FontString that a
+        -- plain `AddLine` row does, but the tooltip's overall `GetHeight()`
+        -- always reflects real, final layout regardless of which API added
+        -- which row.
+        local heightAfter = tooltip:GetHeight() or heightBefore
+        local height = math.max(heightAfter - heightBefore, 10) + 6
 
         local bg = tooltip.AHQuickBoxBG
         if not bg then

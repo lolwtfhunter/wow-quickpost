@@ -490,7 +490,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   or has excessive empty scroll space, bump the relevant constant rather
   than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.22): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.23): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -888,6 +888,31 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   (`SetPoint("LEFT", icon, ...)` + `SetPoint("RIGHT", removeButton, ...)`)
   instead of a fixed `SetWidth`, so it always fits the available gap
   exactly regardless of the exact box width chosen.
+- **v2.23: fixed the diff row rendering outside/below the box's own
+  border** (reported by the user with two screenshots - the border
+  stopped right after the action line, with the "vs. Vendor: ..." row
+  hanging unboxed below it). The box height was computed as
+  `headerFS:GetTop() - bottomFS:GetBottom()`, where `bottomFS` was the
+  diff row's own left FontString (`_G[tooltipName.."TextLeft"..diffIdx]`)
+  when a diff was present - that FontString's own `GetBottom()` doesn't
+  reliably reflect a `tooltip:AddDoubleLine()` row's real rendered extent
+  the way it does for a plain `tooltip:AddLine()` row, which is why the
+  two-line (no-diff) boxes always measured fine but every diff-row box
+  came up short. Replaced with a height measured as "how much did the
+  tooltip's own total height grow from adding just these lines" -
+  `tooltip:GetHeight()` read once right before adding anything and again
+  right after - which reflects Blizzard's own real final layout
+  regardless of which AddLine-family call produced which row, sidestepping
+  the per-FontString measurement entirely.
+- **v2.23: the box now always spans the tooltip's own full width**, for
+  every box including the plain "Flagged for..." ones - previously only
+  boxes with a diff row went full-width, while plain two-line boxes still
+  hugged their own short content's width (from v2.21). The user asked for
+  these to look uniform instead of some narrow and some wide, with two
+  screenshots showing a narrow "Flagged for Mail" box sitting oddly next
+  to wide diff-carrying suggestion boxes elsewhere - the per-box width
+  branch from v2.21 was removed entirely in favor of one unconditional
+  `(tooltip:GetWidth() or 200) - 16`.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
