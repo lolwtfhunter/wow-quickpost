@@ -490,7 +490,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   or has excessive empty scroll space, bump the relevant constant rather
   than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.23): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.24): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -913,6 +913,51 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   to wide diff-carrying suggestion boxes elsewhere - the per-box width
   branch from v2.21 was removed entirely in favor of one unconditional
   `(tooltip:GetWidth() or 200) - 16`.
+- **v2.24: the box now renders one frame deferred, after every other
+  addon's own same-frame tooltip postcall has finished**, instead of
+  synchronously inline from within AH QuickMail/QuickVendor/QuickSuggest's
+  own postcall. v2.23's full-width/height fixes still weren't reliable -
+  the user's screenshots kept showing a box that fell short of the
+  tooltip's real final width, or (for a recipe item) a height that grew to
+  swallow unrelated content added afterward - because a box added while
+  running in the *middle* of other addons' postcalls has no way to know
+  the tooltip's real final size: other addons (Auctionator, recipe/
+  profession info, etc.) can still append more lines - sometimes wider,
+  sometimes taller - after it runs. The user suggested moving the box to
+  the very bottom of the tooltip instead of fighting this, which is
+  exactly what deferring accomplishes:
+  - `Shared.AddBoxedTooltipLine` is now a thin wrapper: it captures the
+    tooltip's current item link, bumps a per-tooltip generation counter
+    (`tooltip.AHQuickBoxGen`), and schedules the real work
+    (`RenderBoxedTooltipLine`, the old function body) via a new
+    `DeferToNextFrame` helper - `C_Timer.After(0, fn)` where available,
+    falling back to a throwaway single-shot `OnUpdate` frame otherwise
+    (same defensive fallback as `AHQuickPost.lua`'s own `After` wrapper,
+    since `C_Timer` isn't guaranteed on every flavor this addon targets).
+  - The deferred callback re-checks, when it actually runs: the tooltip is
+    still shown, it's still showing the *same* item (`tooltip:GetItem()`
+    unchanged - guards against the player having moved on to something
+    else in that one-frame gap), and its own captured generation number
+    still matches `tooltip.AHQuickBoxGen` (guards against a second,
+    fresher call for the same item having superseded this one in the
+    meantime, e.g. a second tooltip pass once more item data streams in -
+    without this, both would eventually render and the box would double
+    up). Only the single latest, freshest call for the current item
+    actually draws anything.
+  - Net effect: the box reliably ends up last, at the very bottom of the
+    tooltip, sized from the tooltip's true final width/height - no more
+    guessing mid-build. The one tradeoff is a single frame's (~16ms)
+    delay before the box appears after other addons' own content, not
+    perceptible in practice.
+- **v2.24: vendor suggestions ("Suggestion: Vendor it") now show their own
+  value row too** - `Vendor Price: Xg Ys Zc` in neutral white/grey, not
+  green/red, since there's no Auction House alternative to compare a
+  soulbound item against (requested by the user after noticing the vendor
+  suggestion's box looked empty/value-less next to the auction
+  suggestion's green/red diff line). `AddBoxedTooltipLine`'s `diff.isGood`
+  now accepts `nil` as a third state (neutral color) alongside `true`/
+  `false`, used whenever a value is being shown without any comparison
+  being made.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

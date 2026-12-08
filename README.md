@@ -232,8 +232,9 @@ else's gear, only items you actually own right now.
   boxed treatment as AH QuickMail's/QuickVendor's own flagged lines, so
   all of AH QuickPost's own tooltip notes read as one consistent family:
   - **Soulbound** items show "Suggestion: Vendor it" (and your AH
-    QuickVendor flag key, if one's bound) - they can't be posted to the
-    Auction House anyway.
+    QuickVendor flag key, if one's bound), plus the vendor sell price
+    itself - they can't be posted to the Auction House anyway, so there's
+    nothing to compare it against.
   - **Unbound/sellable** items show "Suggestion: Auction House" instead -
     it's worth more there than at a vendor. If Auctionator, Auctioneer, or
     AH QuickPost's own live price scan already has price data for that

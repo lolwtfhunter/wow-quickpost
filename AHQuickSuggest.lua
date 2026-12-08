@@ -441,8 +441,14 @@ end
 
 local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPrice)
     if isSoulbound then
+        -- No Auction House alternative to compare against for a soulbound
+        -- item, so no diff - but still worth showing the vendor price
+        -- itself (neutral color, not a green/red comparison) rather than
+        -- leaving the box with no value at all.
+        local value = (sellPrice and sellPrice > 0) and
+            { label = "Vendor Price:", text = FormatMoneyAbs(sellPrice) } or nil
         AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Misc_Coin_02",
-            ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""))
+            ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""), value)
     else
         local diff = BuildPriceDiff(link, itemID, sellPrice)
         AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Suggestion: Auction House", diff)

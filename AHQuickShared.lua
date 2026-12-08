@@ -712,16 +712,16 @@ local BRAND_HEADER = "|TInterface\\Icons\\INV_Misc_PocketWatch_01:10:10:0:0|t AH
 local BRAND_R, BRAND_G, BRAND_B = 0.2, 1.0, 0.6
 
 -- `diff`, when given, is `{ label = "vs. Vendor:", text = "+2g 15s 40c",
--- isGood = true/false }` - an extra right-aligned value row (gold/silver/
--- copper price difference) under the action line. Real two-column tooltip
--- rows (`AddDoubleLine`) rather than hand-positioned textures, since that's
--- the native way to get a right-aligned value next to a left-aligned label
--- in a GameTooltip - and it's also what makes the tooltip itself widen to
--- fit the value, which the box width then tracks (see below).
-function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
-    local preset = BOX_PRESETS[presetName]
-    if not preset then return end
-
+-- isGood = true/false/nil }` - an extra right-aligned value row (gold/
+-- silver/copper) under the action line. `isGood` picks the value's color:
+-- true = green (a real vendor-vs-auction comparison, auction wins), false
+-- = red (vendor wins), nil = neutral white/grey (just a plain value, no
+-- comparison being made - e.g. a vendor suggestion's own sell price, where
+-- there's no Auction House alternative to compare it against). Real
+-- two-column tooltip rows (`AddDoubleLine`) rather than hand-positioned
+-- textures, since that's the native way to get a right-aligned value next
+-- to a left-aligned label in a GameTooltip.
+local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
     -- Captured before adding anything, so the box height below can be
     -- measured as "how much did the tooltip's own total height grow from
     -- just these lines" - see the note by `height` further down for why.
@@ -737,7 +737,9 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     if diff and diff.label and diff.text then
         diffIdx = tooltip:NumLines() + 1
         local vr, vg, vb
-        if diff.isGood then
+        if diff.isGood == nil then
+            vr, vg, vb = 0.9, 0.9, 0.9
+        elseif diff.isGood then
             vr, vg, vb = 0.3, 1.0, 0.3
         else
             vr, vg, vb = 1.0, 0.45, 0.35
@@ -822,6 +824,58 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
         Edge("AHQuickBoxEdgeLeft", "TOPLEFT", "BOTTOMLEFT", 1, nil)
         Edge("AHQuickBoxEdgeRight", "TOPRIGHT", "BOTTOMRIGHT", 1, nil)
     end
+end
+
+-- A box added while running in the *middle* of other addons' own
+-- same-frame tooltip postcalls can't know the tooltip's real final width
+-- or height - other addons (Auctionator, recipe/profession info, etc.)
+-- can still append more lines, sometimes wider or taller, after this one
+-- runs (reported by the user with screenshots of a box that didn't reach
+-- the tooltip's full width, and separately one whose border fell short of
+-- enclosing its own diff row). Deferring one frame via `C_Timer.After(0,
+-- ...)` guarantees every other addon's own same-frame postcall has
+-- already finished by the time this actually runs, so it always ends up
+-- last - at the very bottom of the tooltip, like the user suggested - and
+-- `tooltip:GetWidth()`/`GetHeight()` reflect the tooltip's true final
+-- size instead of a still-growing intermediate one.
+--
+-- `AHQuickBoxGen` is a simple generation counter: if this same tooltip
+-- gets more than one call in the same show-cycle (e.g. a second pass once
+-- more item data streams in), only the *last* one to be scheduled - the
+-- one with the freshest data - actually renders; earlier, now-superseded
+-- ones recognize they've been superseded and skip, so the box never
+-- doubles up.
+-- C_Timer isn't guaranteed to exist on every client flavor this addon
+-- targets (see AHQuickPost.lua's own `After` wrapper for the same
+-- defensive fallback) - a throwaway single-shot OnUpdate frame is a
+-- perfectly fine substitute for "run once, next frame" when it's missing.
+local function DeferToNextFrame(fn)
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0, fn)
+        return
+    end
+    local frame = CreateFrame("Frame")
+    frame:SetScript("OnUpdate", function(self)
+        self:SetScript("OnUpdate", nil)
+        fn()
+    end)
+end
+
+function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
+    local preset = BOX_PRESETS[presetName]
+    if not preset then return end
+
+    local _, expectedLink = tooltip:GetItem()
+    tooltip.AHQuickBoxGen = (tooltip.AHQuickBoxGen or 0) + 1
+    local myGen = tooltip.AHQuickBoxGen
+
+    DeferToNextFrame(function()
+        if tooltip.AHQuickBoxGen ~= myGen then return end
+        if not tooltip:IsShown() then return end
+        local _, currentLink = tooltip:GetItem()
+        if currentLink ~= expectedLink then return end
+        RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
+    end)
 end
 
 local function HideBoxedTooltipLineByDefault(tooltip)
