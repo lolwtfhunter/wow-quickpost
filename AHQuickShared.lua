@@ -708,7 +708,7 @@ local BOX_PANEL_R, BOX_PANEL_G, BOX_PANEL_B, BOX_PANEL_A = 0.13, 0.13, 0.15, 0.9
 -- it unmistakable whose box this is at a glance, since other tooltip
 -- addons (Auctionator's own green "Suggestion: ..." line, Forever Leveling
 -- BiS's own box right below ours) can otherwise look confusingly similar.
-local BRAND_HEADER = "|TInterface\\Icons\\INV_Misc_PocketWatch_01:11:11:0:0|t AH QuickPost"
+local BRAND_HEADER = "|TInterface\\Icons\\INV_Misc_PocketWatch_01:10:10:0:0|t AH QuickPost"
 local BRAND_R, BRAND_G, BRAND_B = 0.2, 1.0, 0.6
 
 function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
@@ -719,30 +719,40 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
     local headerIdx = tooltip:NumLines() + 1
     tooltip:AddLine(BRAND_HEADER, BRAND_R, BRAND_G, BRAND_B)
     local actionIdx = tooltip:NumLines() + 1
-    tooltip:AddLine(("|T%s:13:13:0:0|t %s"):format(icon, text))
+    tooltip:AddLine(("|T%s:12:12:0:0|t %s"):format(icon, text))
 
     local headerFS = _G[tooltip:GetName() .. "TextLeft" .. headerIdx]
     local actionFS = _G[tooltip:GetName() .. "TextLeft" .. actionIdx]
+    if headerFS then
+        headerFS:SetFont("Fonts\\FRIZQT__.TTF", 10)
+    end
     if actionFS then
         -- A fixed, modest font size (not the full-size GameTooltipHeaderText
         -- used in v2.17/2.18) - the user asked for the text/icons to be
         -- smaller and more subtle, and a long key hint (e.g.
-        -- "(CTRL-CAPSLOCK)") at the bigger size was also the main cause of
+        -- "(CTRL-CAPSLOCK)") at the bigger size was also a big driver of
         -- the box crowding/overlapping neighboring tooltip lines.
-        actionFS:SetFont("Fonts\\FRIZQT__.TTF", 12, "OUTLINE")
+        actionFS:SetFont("Fonts\\FRIZQT__.TTF", 11, "OUTLINE")
         actionFS:SetTextColor(preset.r, preset.g, preset.b)
     end
 
     tooltip:Show() -- finalize layout (width/height) now that the font is set
 
     if headerFS and actionFS then
-        local width = math.max(100, (tooltip:GetWidth() or 200) - 20)
+        -- Hug the wider of the two lines' own rendered text width, rather
+        -- than spanning the tooltip's full width - a full-width banner
+        -- read as oversized for a short one-or-two-word message (reported
+        -- by the user with a screenshot), and a narrower box also means
+        -- less chance of its edge brushing up against whatever other
+        -- addons put on the lines just above/below it.
+        local contentWidth = math.max(headerFS:GetStringWidth() or 0, actionFS:GetStringWidth() or 0)
+        local width = math.min(contentWidth + 34, (tooltip:GetWidth() or 200) - 16)
         -- Spans from the header line's top down through the action line's
         -- bottom - both are real on-screen coordinates in the same space
         -- (both are descendants of `tooltip`), so this covers exactly the
         -- two lines regardless of font size/wrapping, no anchor-conflict
         -- juggling needed.
-        local height = (headerFS:GetTop() - actionFS:GetBottom()) + 8
+        local height = (headerFS:GetTop() - actionFS:GetBottom()) + 6
 
         local bg = tooltip.AHQuickBoxBG
         if not bg then
@@ -756,7 +766,7 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text)
         -- thin border below, which is what actually reads as "boxed".
         bg:SetColorTexture(BOX_PANEL_R, BOX_PANEL_G, BOX_PANEL_B, BOX_PANEL_A)
         bg:ClearAllPoints()
-        bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -8, 4)
+        bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -6, 3)
         bg:SetSize(width, height)
         bg:Show()
 

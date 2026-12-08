@@ -489,7 +489,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   content still looks clipped or has excessive empty scroll space, bump
   the relevant constant rather than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.20): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.21): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -804,6 +804,24 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     dynamic (`BASE_CONTENT_HEIGHT + CountIgnored() * FLAGGED_LIST_ROW_HEIGHT`,
     same formula shape as AH QuickVendor's own flagged-list panel) instead
     of the old fixed `420`.
+- **v2.21: box still read as oversized - the user's screenshot showed a
+  full-tooltip-width banner around a one-line "Suggestion: Auction House"
+  message.** `AddBoxedTooltipLine`'s width calculation changed from
+  `tooltip:GetWidth() - N` (always full tooltip width) to hugging the
+  wider of the header/action line's own rendered text
+  (`math.max(headerFS:GetStringWidth(), actionFS:GetStringWidth()) + 34`,
+  capped at the tooltip's width) - a narrow box around just its own
+  content, not a wide banner, which also means less chance of its edge
+  brushing against whatever other addons put on the lines above/below it.
+  Icons shrank again (13px action icon to 12px, 11px brand icon to 10px),
+  the header line got its own fixed small font
+  (`SetFont("Fonts\\FRIZQT__.TTF", 10)`, previously untouched/default
+  size), the action font went from 12pt to 11pt, and padding tightened
+  further (`-6, 3` inset instead of `-8, 4`; `+6` instead of `+8` on
+  height). If this still isn't small/subtle enough, keep turning these
+  same knobs rather than redesigning the approach again - it's proven
+  reliable (no leaking, no muddiness) across v2.19-2.21, just needs
+  continued fine-tuning on the "how big" question.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
