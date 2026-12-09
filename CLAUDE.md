@@ -1033,18 +1033,39 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     exactly like v2.17-2.23 did - so there is never a frame where our text
     is missing, same as Blizzard's own tooltip content never flickers on
     refresh either.
-  - **"Runs last" is now achieved via `GameTooltip:HookScript("OnShow",
-    ...)` instead of a next-frame defer.** Blizzard's `Set*Item` functions
-    finish running every other addon's postcall content *before* calling
-    `tooltip:Show()` at the end - so `OnShow` fires after everything else,
-    same frame, no gap, on every (re)show including a same-item refresh.
-    `AddBoxedTooltipLine` itself now only records *what* the box should
-    say (`tooltip.AHQuickPendingBox`); the actual `RenderBoxedTooltipLine`
-    call happens from the `OnShow` hook, which also re-checks
-    `tooltip:GetItem()` against the pending call's item in case the
-    tooltip moved on in between (same-frame, so this should be rare).
-  - `hidePoller` (the throttled, rebuild-frequency-independent hide from
-    v2.25/2.26) is unchanged and still owns hiding.
+  - "Runs last" (needed for correct final width, and the position at the
+    very bottom of the tooltip the user asked for) is kept by moving the
+    actual render into `GameTooltip:HookScript("OnShow", ...)` instead of
+    a next-frame defer, on the theory that Blizzard's `Set*Item` functions
+    call `tooltip:Show()` only once every other addon's postcall content
+    is already in, so `OnShow` would fire after everything else, same
+    frame, no gap. `hidePoller` (the throttled, rebuild-frequency-
+    independent hide from v2.25/2.26) is unchanged and still owns hiding.
+- **v2.28: v2.27's `OnShow` fix was itself wrong - the user reported the
+  box had vanished from tooltips entirely.** `OnShow` only fires on the
+  hidden-to-shown transition, not on a same-item content refresh while the
+  tooltip stays visible - which is exactly the repeated case a live price
+  scanner causes. So the very first refresh wiped our lines via
+  `ClearLines()` as always, but this time nothing ever fired again
+  afterward to re-add them - `tooltip.AHQuickPendingBox` kept getting set
+  by the postcall on every later refresh too, but with nothing left to
+  consume it.
+  - **Fix: give up on any single-hook "runs last" guarantee.**
+    `AddBoxedTooltipLine` now calls `RenderBoxedTooltipLine` directly and
+    synchronously, every single call - no hook, no defer at all for the
+    content - so it can never go missing regardless of whether anything
+    else fires afterward. This does give up a *strict* guarantee of
+    running after every other addon's postcall (rare, cosmetic risk:
+    another addon's content could still land after ours and be wider).
+    That's corrected separately and cheaply: a `C_Timer.After(0, ...)`
+    deferred pass runs once per call, touching *only*
+    `tooltip.AHQuickBoxBG`'s width (never any line or text) up to the
+    tooltip's final width if it grew after our own render - tracked via
+    `tooltip.AHQuickBoxWidth`, recorded at render time. Every border edge
+    is anchored to the background texture's own corners (`Edge(...)` in
+    `RenderBoxedTooltipLine`), so widening just the background
+    automatically stretches all four edges with it - no separate edge
+    handling needed.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

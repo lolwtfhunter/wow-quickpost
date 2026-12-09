@@ -809,6 +809,7 @@ local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
         bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -6, 3)
         bg:SetSize(width, height)
         bg:Show()
+        tooltip.AHQuickBoxWidth = width
 
         local function Edge(key, point1, point2, w, h)
             local edge = tooltip[key]
@@ -854,35 +855,59 @@ end
 -- re-added our own lines to reclaim it (reported by the user as the box
 -- going persistently blank, not just flickering).
 --
--- v2.27 fix: add the real content (header/action/diff lines) synchronously,
--- every single call, exactly like v2.17-2.23 did - there is never a frame
--- where our text is absent, matching how Blizzard's own tooltip content
--- never flickers on refresh either. "Runs last" (needed for correct final
--- width, and the position at the very bottom of the tooltip the user
--- asked for) is achieved by doing the actual rendering from GameTooltip's
--- `OnShow` hook instead of from the postcall directly: Blizzard's
--- Set*Item functions finish populating all other addons' postcall content
--- *before* they call `tooltip:Show()` at the end, so `OnShow` fires after
--- everything else - same frame, no gap - every time the tooltip
--- (re)shows, including on a same-item refresh. The postcall below only
--- records *what* the box should say; `OnShow` is what actually renders it.
+-- v2.27 attempted fix: add the content synchronously, but still get
+-- "runs last" via GameTooltip's `OnShow` hook instead of a next-frame
+-- defer, on the theory that Blizzard's Set*Item functions call
+-- `tooltip:Show()` only after every other addon's postcall content is
+-- already in. **Wrong** - reported by the user as the box disappearing
+-- entirely. `OnShow` only fires on the hidden-to-shown transition, not on
+-- a same-item content refresh while the tooltip is already visible (which
+-- is exactly the repeated case a live price scanner causes) - so after
+-- the first refresh cycle wiped our lines via `ClearLines()`, nothing
+-- ever fired again to re-add them.
+--
+-- v2.27 (actual) fix: add the content synchronously in the postcall
+-- itself, every single call - never deferred, so it's never absent for a
+-- frame regardless of whether anything else re-fires afterward. This
+-- gives up strictly guaranteed last-place/full-final-width positioning -
+-- some other addon's postcall could in principle still run after ours and
+-- append wider content - but that's a minor, rare cosmetic gap (corrected
+-- below by `AHQuickBoxWidthFix`, a cheap next-frame width-only touch-up
+-- that *only* resizes the already-visible background texture, never
+-- touches any line/text), not a flicker or a blank box.
+local function DeferToNextFrame(fn)
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0, fn)
+        return
+    end
+    local frame = CreateFrame("Frame")
+    frame:SetScript("OnUpdate", function(self)
+        self:SetScript("OnUpdate", nil)
+        fn()
+    end)
+end
+
 function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     local preset = BOX_PRESETS[presetName]
     if not preset then return end
 
     local _, link = tooltip:GetItem()
     tooltip.AHQuickBoxLink = link -- read by hidePoller below
-    tooltip.AHQuickPendingBox = { preset = preset, icon = icon, text = text, diff = diff, link = link }
-end
+    RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
 
-GameTooltip:HookScript("OnShow", function(tooltip)
-    local pending = tooltip.AHQuickPendingBox
-    if not pending then return end
-    tooltip.AHQuickPendingBox = nil
-    local _, currentLink = tooltip:GetItem()
-    if currentLink ~= pending.link then return end -- stale - the tooltip moved on before this fired
-    RenderBoxedTooltipLine(tooltip, pending.preset, pending.icon, pending.text, pending.diff)
-end)
+    DeferToNextFrame(function()
+        if not tooltip:IsShown() then return end
+        local _, currentLink = tooltip:GetItem()
+        if currentLink ~= link then return end
+        local bg = tooltip.AHQuickBoxBG
+        if not bg then return end
+        local finalWidth = (tooltip:GetWidth() or 200) - 16
+        if finalWidth > (tooltip.AHQuickBoxWidth or 0) + 0.5 then
+            bg:SetWidth(finalWidth) -- every border edge is anchored to bg's own corners, so they stretch with it
+            tooltip.AHQuickBoxWidth = finalWidth
+        end
+    end)
+end
 
 -- Polls a few times a second (not once per tooltip rebuild, see above) -
 -- hides the box once the tooltip's current item no longer matches the one
