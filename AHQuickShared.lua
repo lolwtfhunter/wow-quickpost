@@ -678,23 +678,22 @@ end
 -- (`tooltip.AHQuickBoxXxx`) and reused across calls - safe because
 -- flagging is mutually exclusive and a suggestion never fires on an
 -- already-flagged item, so at most one of the three modules ever wants to
--- show a box for a given item. `HideBoxedTooltipLineByDefault` below hides
--- them by default, hooked to GameTooltip's `OnTooltipCleared` - the event
--- Blizzard fires on *every* `ClearLines()` call, i.e. every time the
--- tooltip is about to show new content of ANY kind, not just an item.
--- That's deliberate, not incidental: these are plain textures parented
--- directly to GameTooltip, not something Blizzard's own `ClearLines()`
--- knows to hide - a custom texture persists (and, since it's anchored
--- live to a reused `GameTooltipTextLeftN` FontString, visually follows
--- that FontString's new position) across unrelated tooltips unless we
--- explicitly hide it ourselves. Originally this was only hooked to the
--- item-only `TooltipDataProcessor` postcall, which meant the box could be
--- left showing - and visibly drift onto - a later *non-item* tooltip (a
--- world map travel-route waypoint, reported by the user with a
--- screenshot, but the same gap could affect a unit tooltip, a spell
--- tooltip, etc.). `OnTooltipCleared` has existed since Vanilla and covers
--- every tooltip type, so this is the correct general-purpose hook point,
--- not a narrower one that happens to work for items.
+-- show a box for a given item. These are plain textures parented directly
+-- to GameTooltip, not something Blizzard's own `ClearLines()` knows to
+-- hide - a custom texture persists (and, since it's anchored live to a
+-- reused `GameTooltipTextLeftN` FontString, visually follows that
+-- FontString's new position) across unrelated tooltips unless something
+-- explicitly hides it.
+--
+-- v2.19-2.24 hid the box reactively, hooked to GameTooltip's
+-- `OnTooltipCleared` (the event Blizzard fires on every `ClearLines()`
+-- call, i.e. every time the tooltip is about to show new content of any
+-- kind) - correct in principle, but some addons' live price scanners
+-- fire that same event near-continuously while the player keeps hovering
+-- one unchanged item, which made the box visibly flicker (reported by the
+-- user). v2.25 replaced this with a slow, fixed-rate poll instead - see
+-- `hidePoller` further down - decoupled entirely from how often the
+-- tooltip happens to rebuild underneath it.
 -- ---------------------------------------------------------------------------
 local BOX_PRESETS = {
     mail    = { r = 1.00, g = 0.82, b = 0.10 },
@@ -839,16 +838,24 @@ end
 -- `tooltip:GetWidth()`/`GetHeight()` reflect the tooltip's true final
 -- size instead of a still-growing intermediate one.
 --
--- `AHQuickBoxGen` is a simple generation counter: if this same tooltip
--- gets more than one call in the same show-cycle (e.g. a second pass once
--- more item data streams in), only the *last* one to be scheduled - the
--- one with the freshest data - actually renders; earlier, now-superseded
--- ones recognize they've been superseded and skip, so the box never
--- doubles up.
--- C_Timer isn't guaranteed to exist on every client flavor this addon
--- targets (see AHQuickPost.lua's own `After` wrapper for the same
--- defensive fallback) - a throwaway single-shot OnUpdate frame is a
--- perfectly fine substitute for "run once, next frame" when it's missing.
+-- v2.24 tried a generation-counter handshake between a deferred show and
+-- a deferred hide so a same-item tooltip rebuild would update the box in
+-- place instead of blinking it off and on. That didn't hold up (reported
+-- by the user as flickering *more*): some addons' live price scanners
+-- rebuild the tooltip near-continuously (not on some slow ticker) while
+-- the player keeps hovering the same item, which meant competing deferred
+-- show/hide callbacks racing every single frame - inherently unstable no
+-- matter how the race itself is refereed.
+--
+-- v2.25 approach: stop reacting to every `ClearLines()`/postcall at all.
+-- Showing is idempotent - a repeat call for the exact same (item, preset,
+-- text, diff) is a guaranteed no-op, so a tooltip that rebuilds 60 times a
+-- second while hovering one unchanged item just keeps re-confirming the
+-- same already-correct box instead of tearing it down and rebuilding it.
+-- Hiding is handled by a slow, fixed-rate poll (a few times a second, not
+-- once per rebuild) that only hides the box once the tooltip has
+-- genuinely moved on to something else - decoupled entirely from how
+-- often the tooltip happens to rebuild underneath it.
 local function DeferToNextFrame(fn)
     if C_Timer and C_Timer.After then
         C_Timer.After(0, fn)
@@ -865,52 +872,54 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     local preset = BOX_PRESETS[presetName]
     if not preset then return end
 
-    local _, expectedLink = tooltip:GetItem()
-    tooltip.AHQuickBoxGen = (tooltip.AHQuickBoxGen or 0) + 1
-    local myGen = tooltip.AHQuickBoxGen
+    local _, link = tooltip:GetItem()
+    local diffKey = diff and (diff.label .. "|" .. diff.text .. "|" .. tostring(diff.isGood)) or ""
+    local signature = table.concat({ tostring(link), presetName, icon, text, diffKey }, "\30")
+
+    if tooltip.AHQuickBoxSignature == signature and tooltip.AHQuickBoxBG and tooltip.AHQuickBoxBG:IsShown() then
+        return -- already showing exactly this - a repeat call for an unchanged item, nothing to do
+    end
+    tooltip.AHQuickBoxSignature = signature
+    tooltip.AHQuickBoxLink = link
 
     DeferToNextFrame(function()
-        if tooltip.AHQuickBoxGen ~= myGen then return end
+        if tooltip.AHQuickBoxSignature ~= signature then return end -- superseded by a newer call since this was scheduled
         if not tooltip:IsShown() then return end
         local _, currentLink = tooltip:GetItem()
-        if currentLink ~= expectedLink then return end
+        if currentLink ~= link then return end
         RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
     end)
 end
 
--- Some addons (live price scanners in particular) periodically call
--- `GameTooltip:ClearLines()` and fully rebuild the *same* tooltip while
--- the player keeps hovering the same unchanged item, to refresh their own
--- live-updating numbers. Hiding the box synchronously right here, every
--- single time, produced a fast, visible flicker specifically on AH
--- QuickPost's own portion of the tooltip (reported by the user) - every
--- such refresh hid the box for one frame before the deferred re-render
--- (see `Shared.AddBoxedTooltipLine` above) brought it back.
---
--- Fix: don't hide immediately - bump the same generation counter
--- `Shared.AddBoxedTooltipLine` uses, and defer the actual hide one frame,
--- the same way showing is deferred. If a postcall runs before that
--- deferred check fires and calls `AddBoxedTooltipLine` again for the same
--- (still-hovered) item, it bumps the counter again, so the deferred hide
--- sees a stale generation number and skips - the box just updates in
--- place with no visible gap. Only a genuine switch to a different
--- item/tooltip with nothing to show leaves the generation unchanged by
--- the time the deferred check runs, so it correctly hides then.
-local function HideBoxedTooltipLineByDefault(tooltip)
-    tooltip.AHQuickBoxGen = (tooltip.AHQuickBoxGen or 0) + 1
-    local myGen = tooltip.AHQuickBoxGen
+-- Polls a few times a second (not once per tooltip rebuild, see above) -
+-- hides the box once the tooltip's current item no longer matches the one
+-- the visible box belongs to, or the tooltip's gone entirely.
+local HIDE_POLL_INTERVAL = 0.15
+local hidePoller = CreateFrame("Frame")
+local hidePollElapsed = 0
+hidePoller:SetScript("OnUpdate", function(self, elapsed)
+    hidePollElapsed = hidePollElapsed + elapsed
+    if hidePollElapsed < HIDE_POLL_INTERVAL then return end
+    hidePollElapsed = 0
 
-    DeferToNextFrame(function()
-        if tooltip.AHQuickBoxGen ~= myGen then return end
-        if tooltip.AHQuickBoxBG then tooltip.AHQuickBoxBG:Hide() end
-        if tooltip.AHQuickBoxEdgeTop then tooltip.AHQuickBoxEdgeTop:Hide() end
-        if tooltip.AHQuickBoxEdgeBottom then tooltip.AHQuickBoxEdgeBottom:Hide() end
-        if tooltip.AHQuickBoxEdgeLeft then tooltip.AHQuickBoxEdgeLeft:Hide() end
-        if tooltip.AHQuickBoxEdgeRight then tooltip.AHQuickBoxEdgeRight:Hide() end
-    end)
-end
+    local tooltip = GameTooltip
+    if not tooltip.AHQuickBoxLink then return end -- no box currently owned/shown, nothing to check
 
-GameTooltip:HookScript("OnTooltipCleared", HideBoxedTooltipLineByDefault)
+    local stillValid = tooltip:IsShown()
+    if stillValid then
+        local _, currentLink = tooltip:GetItem()
+        stillValid = currentLink == tooltip.AHQuickBoxLink
+    end
+    if stillValid then return end
+
+    tooltip.AHQuickBoxLink = nil
+    tooltip.AHQuickBoxSignature = nil
+    if tooltip.AHQuickBoxBG then tooltip.AHQuickBoxBG:Hide() end
+    if tooltip.AHQuickBoxEdgeTop then tooltip.AHQuickBoxEdgeTop:Hide() end
+    if tooltip.AHQuickBoxEdgeBottom then tooltip.AHQuickBoxEdgeBottom:Hide() end
+    if tooltip.AHQuickBoxEdgeLeft then tooltip.AHQuickBoxEdgeLeft:Hide() end
+    if tooltip.AHQuickBoxEdgeRight then tooltip.AHQuickBoxEdgeRight:Hide() end
+end)
 
 -- ---------------------------------------------------------------------------
 -- Flagged Items list: a clean list of every currently flagged item (icon +

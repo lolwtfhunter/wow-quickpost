@@ -490,7 +490,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   or has excessive empty scroll space, bump the relevant constant rather
   than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.25): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.26): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -980,6 +980,34 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   genuine switch to a different item with nothing to show still leaves
   the generation unchanged by the time the deferred check runs, so it
   correctly hides in that case.
+- **v2.26: v2.25's generation-counter handshake between a deferred show
+  and a deferred hide didn't fix the flicker - the user reported it got
+  *worse*.** Root cause: some addons' live price scanners rebuild the
+  tooltip near-continuously (not on some slow ticker) while hovering one
+  unchanged item, which meant competing deferred show/hide callbacks
+  racing every single frame - inherently unstable no matter how the race
+  itself gets refereed, since both sides were reacting to the same noisy
+  per-rebuild event. Replaced with a fundamentally different approach:
+  - **Showing is now idempotent.** `Shared.AddBoxedTooltipLine` builds a
+    signature string from `(link, presetName, icon, text, diff)` and
+    compares it against `tooltip.AHQuickBoxSignature`; a repeat call with
+    an identical signature while the box is already shown is a guaranteed
+    no-op. A tooltip rebuilding 60 times a second while hovering one
+    unchanged item just keeps re-confirming the same already-correct box
+    instead of tearing it down and rebuilding it every time.
+  - **Hiding no longer reacts to `OnTooltipCleared`/rebuilds at all** -
+    `hidePoller`, a single `CreateFrame("Frame")` with a throttled
+    `OnUpdate` (`HIDE_POLL_INTERVAL = 0.15` seconds, accumulating
+    `elapsed` and resetting it each time the interval's crossed), checks
+    whether `GameTooltip:IsShown()` and its current item still matches
+    `tooltip.AHQuickBoxLink` (the item the visible box belongs to,
+    recorded by `AddBoxedTooltipLine`) - only hides once that's no longer
+    true. This decouples hide-timing entirely from how often the tooltip
+    happens to rebuild underneath it, so there's no longer anything for a
+    rapid rebuild cycle to race against.
+  - Net effect: the box only ever actually changes (re-added/resized) when
+    its content *genuinely* changes, and only ever hides within ~150ms of
+    a *genuine* switch away from its item - not once per tooltip rebuild.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
