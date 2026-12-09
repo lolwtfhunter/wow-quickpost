@@ -694,6 +694,12 @@ end
 -- user). v2.25 replaced this with a slow, fixed-rate poll instead - see
 -- `hidePoller` further down - decoupled entirely from how often the
 -- tooltip happens to rebuild underneath it.
+--
+-- v2.27: the actual line content is added synchronously again (see the
+-- `OnShow` hook below) rather than a frame later - see that hook's own
+-- comment for why deferring the content itself (not just its final
+-- sizing) was the real source of the flicker, and why a stale/blank box
+-- could show up afterward too.
 -- ---------------------------------------------------------------------------
 local BOX_PRESETS = {
     mail    = { r = 1.00, g = 0.82, b = 0.10 },
@@ -825,71 +831,58 @@ local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
     end
 end
 
--- A box added while running in the *middle* of other addons' own
--- same-frame tooltip postcalls can't know the tooltip's real final width
--- or height - other addons (Auctionator, recipe/profession info, etc.)
--- can still append more lines, sometimes wider or taller, after this one
--- runs (reported by the user with screenshots of a box that didn't reach
--- the tooltip's full width, and separately one whose border fell short of
--- enclosing its own diff row). Deferring one frame via `C_Timer.After(0,
--- ...)` guarantees every other addon's own same-frame postcall has
--- already finished by the time this actually runs, so it always ends up
--- last - at the very bottom of the tooltip, like the user suggested - and
--- `tooltip:GetWidth()`/`GetHeight()` reflect the tooltip's true final
--- size instead of a still-growing intermediate one.
+-- A box rendered while running in the *middle* of other addons' own
+-- same-frame tooltip postcalls can't know the tooltip's real final width -
+-- other addons (Auctionator, recipe/profession info, etc.) can still
+-- append more lines, sometimes wider, after this one runs (reported by the
+-- user with a screenshot of a box that didn't reach the tooltip's full
+-- width). v2.24-2.26 fixed this by deferring the *entire* render - content
+-- included - one frame via `C_Timer.After(0, ...)`, which does guarantee
+-- running after every other addon's same-frame postcall, but it also means
+-- our own lines are simply ABSENT for that one frame on every single
+-- rebuild - Blizzard's `ClearLines()` wipes them immediately, synchronously,
+-- and nothing re-adds them until a frame later. For an item whose tooltip
+-- gets rebuilt near-continuously (a live price scanner refreshing while the
+-- player keeps hovering), that is a one-frame gap recurring every single
+-- cycle - which reads as the flicker the user reported. v2.25's
+-- generation-counter handshake and v2.26's idempotent-show both still
+-- deferred the content itself, so neither actually removed that gap - and
+-- v2.26's "skip re-rendering if content is unchanged" optimization made it
+-- worse in a different way: once skipped, our box's background/border
+-- stayed anchored to a tooltip FontString that a *later* rebuild could
+-- repurpose for completely different (or blank) text, since we never
+-- re-added our own lines to reclaim it (reported by the user as the box
+-- going persistently blank, not just flickering).
 --
--- v2.24 tried a generation-counter handshake between a deferred show and
--- a deferred hide so a same-item tooltip rebuild would update the box in
--- place instead of blinking it off and on. That didn't hold up (reported
--- by the user as flickering *more*): some addons' live price scanners
--- rebuild the tooltip near-continuously (not on some slow ticker) while
--- the player keeps hovering the same item, which meant competing deferred
--- show/hide callbacks racing every single frame - inherently unstable no
--- matter how the race itself is refereed.
---
--- v2.25 approach: stop reacting to every `ClearLines()`/postcall at all.
--- Showing is idempotent - a repeat call for the exact same (item, preset,
--- text, diff) is a guaranteed no-op, so a tooltip that rebuilds 60 times a
--- second while hovering one unchanged item just keeps re-confirming the
--- same already-correct box instead of tearing it down and rebuilding it.
--- Hiding is handled by a slow, fixed-rate poll (a few times a second, not
--- once per rebuild) that only hides the box once the tooltip has
--- genuinely moved on to something else - decoupled entirely from how
--- often the tooltip happens to rebuild underneath it.
-local function DeferToNextFrame(fn)
-    if C_Timer and C_Timer.After then
-        C_Timer.After(0, fn)
-        return
-    end
-    local frame = CreateFrame("Frame")
-    frame:SetScript("OnUpdate", function(self)
-        self:SetScript("OnUpdate", nil)
-        fn()
-    end)
-end
-
+-- v2.27 fix: add the real content (header/action/diff lines) synchronously,
+-- every single call, exactly like v2.17-2.23 did - there is never a frame
+-- where our text is absent, matching how Blizzard's own tooltip content
+-- never flickers on refresh either. "Runs last" (needed for correct final
+-- width, and the position at the very bottom of the tooltip the user
+-- asked for) is achieved by doing the actual rendering from GameTooltip's
+-- `OnShow` hook instead of from the postcall directly: Blizzard's
+-- Set*Item functions finish populating all other addons' postcall content
+-- *before* they call `tooltip:Show()` at the end, so `OnShow` fires after
+-- everything else - same frame, no gap - every time the tooltip
+-- (re)shows, including on a same-item refresh. The postcall below only
+-- records *what* the box should say; `OnShow` is what actually renders it.
 function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     local preset = BOX_PRESETS[presetName]
     if not preset then return end
 
     local _, link = tooltip:GetItem()
-    local diffKey = diff and (diff.label .. "|" .. diff.text .. "|" .. tostring(diff.isGood)) or ""
-    local signature = table.concat({ tostring(link), presetName, icon, text, diffKey }, "\30")
-
-    if tooltip.AHQuickBoxSignature == signature and tooltip.AHQuickBoxBG and tooltip.AHQuickBoxBG:IsShown() then
-        return -- already showing exactly this - a repeat call for an unchanged item, nothing to do
-    end
-    tooltip.AHQuickBoxSignature = signature
-    tooltip.AHQuickBoxLink = link
-
-    DeferToNextFrame(function()
-        if tooltip.AHQuickBoxSignature ~= signature then return end -- superseded by a newer call since this was scheduled
-        if not tooltip:IsShown() then return end
-        local _, currentLink = tooltip:GetItem()
-        if currentLink ~= link then return end
-        RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
-    end)
+    tooltip.AHQuickBoxLink = link -- read by hidePoller below
+    tooltip.AHQuickPendingBox = { preset = preset, icon = icon, text = text, diff = diff, link = link }
 end
+
+GameTooltip:HookScript("OnShow", function(tooltip)
+    local pending = tooltip.AHQuickPendingBox
+    if not pending then return end
+    tooltip.AHQuickPendingBox = nil
+    local _, currentLink = tooltip:GetItem()
+    if currentLink ~= pending.link then return end -- stale - the tooltip moved on before this fired
+    RenderBoxedTooltipLine(tooltip, pending.preset, pending.icon, pending.text, pending.diff)
+end)
 
 -- Polls a few times a second (not once per tooltip rebuild, see above) -
 -- hides the box once the tooltip's current item no longer matches the one
@@ -913,7 +906,6 @@ hidePoller:SetScript("OnUpdate", function(self, elapsed)
     if stillValid then return end
 
     tooltip.AHQuickBoxLink = nil
-    tooltip.AHQuickBoxSignature = nil
     if tooltip.AHQuickBoxBG then tooltip.AHQuickBoxBG:Hide() end
     if tooltip.AHQuickBoxEdgeTop then tooltip.AHQuickBoxEdgeTop:Hide() end
     if tooltip.AHQuickBoxEdgeBottom then tooltip.AHQuickBoxEdgeBottom:Hide() end

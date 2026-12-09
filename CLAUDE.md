@@ -1008,6 +1008,43 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   - Net effect: the box only ever actually changes (re-added/resized) when
     its content *genuinely* changes, and only ever hides within ~150ms of
     a *genuine* switch away from its item - not once per tooltip rebuild.
+- **v2.27: v2.26 didn't fix the flicker either - the user reported it now
+  showed a stable blank box instead.** Both bugs traced back to the same
+  design mistake: v2.24-2.26 all deferred the box's *entire render -
+  content included* - one frame via `C_Timer.After(0, ...)`, specifically
+  so the box would always run after every other addon's same-frame
+  postcall (needed for correct final width, and to land at the very
+  bottom of the tooltip like the user asked). That guarantee is real, but
+  it has a cost nothing in v2.24-2.26 accounted for: Blizzard's
+  `ClearLines()` wipes our `AddLine`/`AddDoubleLine` rows *immediately,
+  synchronously*, and nothing re-added them until a frame later - so on
+  every single tooltip rebuild (which some addons' live price scanners
+  trigger near-continuously while hovering one unchanged item), our own
+  text was genuinely absent for one frame. That recurring one-frame gap
+  *was* the flicker. v2.26's idempotent-show then made this worse in a
+  different way: once it decided "signature unchanged, nothing to do," it
+  stopped re-adding our lines at all on later rebuilds - so our
+  background/border stayed anchored to a tooltip FontString that a later
+  rebuild was free to repurpose for different (or blank) Blizzard content,
+  since nothing ever reclaimed it. A stable-looking but permanently wrong
+  box, not a flicker.
+  - **Fix: stop deferring the content.** `Shared.AddBoxedTooltipLine` adds
+    the header/action/diff lines synchronously again, every single call -
+    exactly like v2.17-2.23 did - so there is never a frame where our text
+    is missing, same as Blizzard's own tooltip content never flickers on
+    refresh either.
+  - **"Runs last" is now achieved via `GameTooltip:HookScript("OnShow",
+    ...)` instead of a next-frame defer.** Blizzard's `Set*Item` functions
+    finish running every other addon's postcall content *before* calling
+    `tooltip:Show()` at the end - so `OnShow` fires after everything else,
+    same frame, no gap, on every (re)show including a same-item refresh.
+    `AddBoxedTooltipLine` itself now only records *what* the box should
+    say (`tooltip.AHQuickPendingBox`); the actual `RenderBoxedTooltipLine`
+    call happens from the `OnShow` hook, which also re-checks
+    `tooltip:GetItem()` against the pending call's item in case the
+    tooltip moved on in between (same-frame, so this should be rare).
+  - `hidePoller` (the throttled, rebuild-frequency-independent hide from
+    v2.25/2.26) is unchanged and still owns hiding.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
