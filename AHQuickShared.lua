@@ -727,9 +727,20 @@ local BRAND_R, BRAND_G, BRAND_B = 0.2, 1.0, 0.6
 -- textures, since that's the native way to get a right-aligned value next
 -- to a left-aligned label in a GameTooltip.
 local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
-    -- Captured before adding anything, so the box height below can be
-    -- measured as "how much did the tooltip's own total height grow from
-    -- just these lines" - see the note by `height` further down for why.
+    -- Forced BEFORE measuring heightBefore, not just after our own lines -
+    -- GameTooltip only recomputes its real pixel height on a `:Show()`
+    -- call, not on every `AddLine`, so if an earlier postcall (running
+    -- before ours in the TooltipDataProcessor chain, now that rendering is
+    -- synchronous again - see the note by AddBoxedTooltipLine below) added
+    -- lines without itself forcing a layout, that backlog sits unmeasured
+    -- until something calls :Show(). If we were the first to do so, our
+    -- own :Show() below would retroactively flush THEIR backlog into the
+    -- same height jump as ours, inflating `height` further down by more
+    -- than just our 3 lines - reported by the user as the box border
+    -- stretching down over unrelated native tooltip lines (and, since how
+    -- much backlog exists varies rebuild to rebuild, as a size that
+    -- wobbles - the "slight flicker" reported alongside it).
+    tooltip:Show()
     local heightBefore = tooltip:GetHeight() or 0
 
     tooltip:AddLine(" ")

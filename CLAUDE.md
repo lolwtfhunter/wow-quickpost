@@ -1066,6 +1066,30 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     `RenderBoxedTooltipLine`), so widening just the background
     automatically stretches all four edges with it - no separate edge
     handling needed.
+- **v2.29: v2.28 showed the box again, but the user reported its border
+  sometimes stretching down over unrelated native tooltip lines (one
+  screenshot showed it enclosing a "Vendors for:"/"From ..." item-sources
+  block that isn't ours), plus a slight residual flicker.** Root cause:
+  `RenderBoxedTooltipLine`'s height math (`heightAfter - heightBefore`,
+  both read via `tooltip:GetHeight()`) assumed `GetHeight()` always
+  reflects every `AddLine` call made so far - it doesn't. GameTooltip only
+  recomputes its real pixel height on a `:Show()` call. If some *other*
+  addon's postcall ran earlier in the chain and added lines via `AddLine`
+  without itself forcing `:Show()`, that content sits un-measured - a
+  backlog - until something finally calls `:Show()`. Since our own code is
+  what calls `:Show()` (to finalize our font settings), we were sometimes
+  the first to force that layout recompute - meaning `heightBefore`
+  (captured before we'd done so) was stale/too-small, and `heightAfter`
+  (captured just after our own `:Show()`) jumped by the earlier postcall's
+  backlog *as well as* our own 3 lines, inflating `height` well past our
+  own content. Since how much backlog happens to be pending varies
+  rebuild to rebuild (timing-dependent), the box's computed size wobbled
+  too - the "slight flicker."
+  - **Fix:** force the same `tooltip:Show()` layout flush *before*
+    measuring `heightBefore` too, not only after adding our own lines - so
+    any earlier backlog is already accounted for in `heightBefore`, and the
+    delta to `heightAfter` only ever reflects our own 3 lines, regardless
+    of what any other postcall did or didn't flush on its own.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
