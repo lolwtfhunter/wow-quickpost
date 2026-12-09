@@ -878,12 +878,36 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     end)
 end
 
+-- Some addons (live price scanners in particular) periodically call
+-- `GameTooltip:ClearLines()` and fully rebuild the *same* tooltip while
+-- the player keeps hovering the same unchanged item, to refresh their own
+-- live-updating numbers. Hiding the box synchronously right here, every
+-- single time, produced a fast, visible flicker specifically on AH
+-- QuickPost's own portion of the tooltip (reported by the user) - every
+-- such refresh hid the box for one frame before the deferred re-render
+-- (see `Shared.AddBoxedTooltipLine` above) brought it back.
+--
+-- Fix: don't hide immediately - bump the same generation counter
+-- `Shared.AddBoxedTooltipLine` uses, and defer the actual hide one frame,
+-- the same way showing is deferred. If a postcall runs before that
+-- deferred check fires and calls `AddBoxedTooltipLine` again for the same
+-- (still-hovered) item, it bumps the counter again, so the deferred hide
+-- sees a stale generation number and skips - the box just updates in
+-- place with no visible gap. Only a genuine switch to a different
+-- item/tooltip with nothing to show leaves the generation unchanged by
+-- the time the deferred check runs, so it correctly hides then.
 local function HideBoxedTooltipLineByDefault(tooltip)
-    if tooltip.AHQuickBoxBG then tooltip.AHQuickBoxBG:Hide() end
-    if tooltip.AHQuickBoxEdgeTop then tooltip.AHQuickBoxEdgeTop:Hide() end
-    if tooltip.AHQuickBoxEdgeBottom then tooltip.AHQuickBoxEdgeBottom:Hide() end
-    if tooltip.AHQuickBoxEdgeLeft then tooltip.AHQuickBoxEdgeLeft:Hide() end
-    if tooltip.AHQuickBoxEdgeRight then tooltip.AHQuickBoxEdgeRight:Hide() end
+    tooltip.AHQuickBoxGen = (tooltip.AHQuickBoxGen or 0) + 1
+    local myGen = tooltip.AHQuickBoxGen
+
+    DeferToNextFrame(function()
+        if tooltip.AHQuickBoxGen ~= myGen then return end
+        if tooltip.AHQuickBoxBG then tooltip.AHQuickBoxBG:Hide() end
+        if tooltip.AHQuickBoxEdgeTop then tooltip.AHQuickBoxEdgeTop:Hide() end
+        if tooltip.AHQuickBoxEdgeBottom then tooltip.AHQuickBoxEdgeBottom:Hide() end
+        if tooltip.AHQuickBoxEdgeLeft then tooltip.AHQuickBoxEdgeLeft:Hide() end
+        if tooltip.AHQuickBoxEdgeRight then tooltip.AHQuickBoxEdgeRight:Hide() end
+    end)
 end
 
 GameTooltip:HookScript("OnTooltipCleared", HideBoxedTooltipLineByDefault)

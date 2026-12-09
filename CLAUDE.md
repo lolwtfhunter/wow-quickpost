@@ -490,7 +490,7 @@ Fixed by wrapping every panel's content in a real scroll frame:
   or has excessive empty scroll space, bump the relevant constant rather
   than re-deriving it from first principles.
 
-## AH QuickSuggest (v2.12-2.24): tooltip upgrade hints, no class/spec API dependency
+## AH QuickSuggest (v2.12-2.25): tooltip upgrade hints, no class/spec API dependency
 
 Fourth module, same architecture as the other three (own `AHQuickSuggestDB`,
 own `EnsureProfile`/`OnProfileChanged`, own Options sub-panel under AH
@@ -958,6 +958,28 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   now accepts `nil` as a third state (neutral color) alongside `true`/
   `false`, used whenever a value is being shown without any comparison
   being made.
+- **v2.25: fixed a fast flicker specific to AH QuickPost's own portion of
+  the tooltip** (reported by the user right after v2.24 shipped - they
+  liked the box's new position/outline/formatting, just not the
+  flickering). Root cause: some addons (live price scanners in
+  particular) periodically call `GameTooltip:ClearLines()` and fully
+  rebuild the *same* tooltip while the player keeps hovering the same
+  unchanged item, to refresh their own live-updating numbers -
+  `HideBoxedTooltipLineByDefault` (hooked to `OnTooltipCleared`, see
+  above) was hiding the box synchronously on *every* one of those
+  refreshes, and the one-frame-deferred re-render from v2.24 then brought
+  it back - a hide-then-reappear cycle on every refresh, fast enough to
+  read as flicker. Fix: `HideBoxedTooltipLineByDefault` now bumps the same
+  `tooltip.AHQuickBoxGen` counter `Shared.AddBoxedTooltipLine` uses, and
+  defers its own hide by one frame too, instead of hiding immediately. If
+  a postcall runs before that deferred hide fires and calls
+  `AddBoxedTooltipLine` again for the same still-hovered item (exactly
+  what happens on one of these same-item refreshes), it bumps the counter
+  again - the deferred hide then sees a stale generation number and skips
+  entirely, so the box just updates in place with no visible gap. A
+  genuine switch to a different item with nothing to show still leaves
+  the generation unchanged by the time the deferred check runs, so it
+  correctly hides in that case.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
