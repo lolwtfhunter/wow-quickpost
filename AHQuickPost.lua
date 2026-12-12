@@ -548,14 +548,49 @@ local function ResolveDuration(link)
     return db.duration
 end
 
-local function PostSingleEntry(entry)
-    local unitPrice, source, reason = ComputePrice(entry.link, entry.itemID)
+-- Best-effort deposit preview (for the row tooltip and the Flagged for
+-- Auction window's details panel) - only on clients exposing
+-- C_AuctionHouse's query functions (NewAH), which can be asked the
+-- deposit cost for an unstaged item with no side effects. The old
+-- (pre-retail) posting API has no equivalent non-destructive query - it
+-- only knows the deposit once the item is actually staged in the sell
+-- slot - and this addon's own classic deposit formula would be a guess
+-- a private server could easily have retuned, so this returns nil there
+-- rather than risk showing a confidently wrong number.
+local function ComputeDepositPreview(entry, quantity, durationOverride)
+    if not (NewAH and C_AuctionHouse) then return nil end
+    local loc = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
+    if not loc or not loc:IsValid() then return nil end
+    local duration = durationOverride or ResolveDuration(entry.link)
+    local okStatus, status = pcall(C_AuctionHouse.GetItemCommodityStatus, loc)
+    if not okStatus then return nil end
+    if status == Enum.ItemCommodityStatus.Commodity and C_AuctionHouse.CalculateCommodityDeposit then
+        local ok, deposit = pcall(C_AuctionHouse.CalculateCommodityDeposit, entry.itemID, duration, quantity)
+        if ok and type(deposit) == "number" then return deposit end
+    elseif C_AuctionHouse.CalculateItemDeposit then
+        local ok, deposit = pcall(C_AuctionHouse.CalculateItemDeposit, loc, duration, quantity)
+        if ok and type(deposit) == "number" then return deposit end
+    end
+    return nil
+end
+
+-- priceOverride/durationOverride let a caller (the Flagged for Auction
+-- window's editable price box/duration button) post with a value the
+-- user chose instead of the auto-computed suggestion - nil means "use
+-- the normal computation", same as before this existed.
+local function PostSingleEntry(entry, priceOverride, durationOverride)
+    local unitPrice, source, reason
+    if priceOverride and priceOverride > 0 then
+        unitPrice, source = priceOverride, "manual"
+    else
+        unitPrice, source, reason = ComputePrice(entry.link, entry.itemID)
+    end
     if not unitPrice then
         return nil, nil, nil, reason
     end
 
     local quantity = ComputeQuantity(entry)
-    local duration = ResolveDuration(entry.link)
+    local duration = durationOverride or ResolveDuration(entry.link)
     local ok, err, detail
 
     if NewAH then
@@ -862,6 +897,73 @@ local function GetSelectedEntry()
     return selectedIndex and currentStacks[selectedIndex]
 end
 
+-- Populates the details panel below the list (icon/name, editable price,
+-- duration, total, deposit) from the entry's own freshly computed
+-- suggestion - always called on selection change, so an edit left in
+-- these controls for a PREVIOUSLY selected item never leaks onto a newly
+-- selected one. PostSelectedEntry reads straight back out of these same
+-- controls, so whatever's showing here is exactly what Post will do.
+local function RefreshDetailsPanel(entry)
+    if not flaggedWindow then return end
+    local w = flaggedWindow
+    if not entry then
+        w.detailsIcon:SetTexture(nil)
+        w.detailsName:SetText("(none selected)")
+        w.priceEditBox:SetText("")
+        w.priceEditBox:Disable()
+        w.durationButton:SetText("-")
+        w.durationButton:Disable()
+        w.totalText:SetText("")
+        w.depositText:SetText("")
+        w.resetButton:Disable()
+        w.currentDurationIndex = nil
+        return
+    end
+
+    w.priceEditBox:Enable()
+    w.durationButton:Enable()
+    w.resetButton:Enable()
+    w.detailsIcon:SetTexture(select(10, GetItemInfo(entry.link)) or 134400)
+    w.detailsName:SetText(("%s x%d"):format(entry.link, entry.count or 1))
+
+    local unitPrice, source = ComputePrice(entry.link, entry.itemID)
+    local qty = ComputeQuantity(entry)
+    local duration = ResolveDuration(entry.link)
+    w.currentDurationIndex = duration
+    w.durationButton:SetText(GetDurationLabels()[duration] or "-")
+
+    if unitPrice then
+        w.priceEditBox:SetNumber(unitPrice)
+        w.totalText:SetText(("Total: %s (x%d, %s)"):format(FormatMoney(unitPrice * qty), qty, source))
+    else
+        w.priceEditBox:SetText("")
+        w.totalText:SetText("No price data yet - type a price, or press Post to trigger a live scan.")
+    end
+
+    local deposit = ComputeDepositPreview(entry, qty, duration)
+    w.depositText:SetText(deposit and ("Est. deposit: %s"):format(FormatMoney(deposit)) or "")
+end
+
+-- Recomputes just the total/deposit lines from whatever's currently in the
+-- price box/duration button, without touching either - used whenever the
+-- user edits one of them, so their own edit is never overwritten.
+local function RefreshDetailsTotals()
+    if not flaggedWindow then return end
+    local w = flaggedWindow
+    local entry = GetSelectedEntry()
+    if not entry then return end
+    local unitPrice = w.priceEditBox:GetNumber()
+    local qty = ComputeQuantity(entry)
+    local duration = w.currentDurationIndex or ResolveDuration(entry.link)
+    if unitPrice and unitPrice > 0 then
+        w.totalText:SetText(("Total: %s (x%d)"):format(FormatMoney(unitPrice * qty), qty))
+    else
+        w.totalText:SetText("Enter a price to post with.")
+    end
+    local deposit = ComputeDepositPreview(entry, qty, duration)
+    w.depositText:SetText(deposit and ("Est. deposit: %s"):format(FormatMoney(deposit)) or "")
+end
+
 local rowPool = {}
 local ROW_HEIGHT = 36
 local LIST_WIDTH = 230
@@ -880,40 +982,14 @@ local function SelectIndex(index)
             end
         end
     end
+    RefreshDetailsPanel(entry)
     if flaggedWindow then
         if entry then
-            flaggedWindow.selectedText:SetText(("Selected: %s x%d"):format(entry.link, entry.count or 1))
             flaggedWindow.postButton:Enable()
         else
-            flaggedWindow.selectedText:SetText("Selected: (none)")
             flaggedWindow.postButton:Disable()
         end
     end
-end
-
--- Best-effort deposit preview for a row's hover tooltip - only on clients
--- exposing C_AuctionHouse's query functions (NewAH), which can be asked
--- the deposit cost for an unstaged item with no side effects. The old
--- (pre-retail) posting API has no equivalent non-destructive query - it
--- only knows the deposit once the item is actually staged in the sell
--- slot - and this addon's own classic deposit formula would be a guess
--- a private server could easily have retuned, so this returns nil there
--- rather than risk showing a confidently wrong number.
-local function ComputeDepositPreview(entry, quantity)
-    if not (NewAH and C_AuctionHouse) then return nil end
-    local loc = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
-    if not loc or not loc:IsValid() then return nil end
-    local duration = ResolveDuration(entry.link)
-    local okStatus, status = pcall(C_AuctionHouse.GetItemCommodityStatus, loc)
-    if not okStatus then return nil end
-    if status == Enum.ItemCommodityStatus.Commodity and C_AuctionHouse.CalculateCommodityDeposit then
-        local ok, deposit = pcall(C_AuctionHouse.CalculateCommodityDeposit, entry.itemID, duration, quantity)
-        if ok and type(deposit) == "number" then return deposit end
-    elseif C_AuctionHouse.CalculateItemDeposit then
-        local ok, deposit = pcall(C_AuctionHouse.CalculateItemDeposit, loc, duration, quantity)
-        if ok and type(deposit) == "number" then return deposit end
-    end
-    return nil
 end
 
 local function GetRow(i)
@@ -1073,7 +1149,12 @@ local function PostSelectedEntry()
         return
     end
 
-    local ok, err, detail, skipReason = PostSingleEntry(entry)
+    -- Reads straight back out of the details panel's own price box/
+    -- duration button - whatever's showing there (the auto-computed
+    -- suggestion, or the user's own edit) is exactly what gets posted.
+    local priceOverride = flaggedWindow and flaggedWindow.priceEditBox:GetNumber()
+    local durationOverride = flaggedWindow and flaggedWindow.currentDurationIndex
+    local ok, err, detail, skipReason = PostSingleEntry(entry, priceOverride, durationOverride)
     if skipReason then
         if NewAH then
             StartLiveScan(entry.itemID)
@@ -1116,7 +1197,7 @@ local function CreateFlaggedWindow()
     local anchorFrame = AuctionHouseFrame or AuctionFrame
 
     local window = CreateFrame("Frame", "AHQuickPostFlaggedWindow", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    window:SetSize(260, 360)
+    window:SetSize(260, 510)
     window:SetPoint("TOPLEFT", anchorFrame, "TOPRIGHT", 4, 0)
     window:SetMovable(true)
     window:EnableMouse(true)
@@ -1172,20 +1253,94 @@ local function CreateFlaggedWindow()
     listAnchor:SetPoint("TOPLEFT", listContent, "TOPLEFT", 0, 0)
     window.listAnchor = listAnchor
 
-    local selectedText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    selectedText:SetPoint("TOPLEFT", listFrame, "BOTTOMLEFT", 2, -10)
-    selectedText:SetPoint("RIGHT", window, "RIGHT", -14, 0)
-    selectedText:SetJustifyH("LEFT")
-    selectedText:SetWordWrap(true)
-    selectedText:SetText("Selected: (none)")
-    window.selectedText = selectedText
+    -- Details panel for the currently selected item - always visible (not
+    -- hover-only), so the user sees the whole shape of the post - price,
+    -- duration, total, deposit - before clicking Post, and can edit the
+    -- price or duration right here if the auto-computed suggestion isn't
+    -- what they want this time.
+    local detailsIcon = window:CreateTexture(nil, "ARTWORK")
+    detailsIcon:SetSize(24, 24)
+    detailsIcon:SetPoint("TOPLEFT", listFrame, "BOTTOMLEFT", 2, -10)
+    window.detailsIcon = detailsIcon
+
+    local detailsName = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    detailsName:SetPoint("TOPLEFT", detailsIcon, "TOPRIGHT", 6, -1)
+    detailsName:SetPoint("RIGHT", window, "RIGHT", -14, 0)
+    detailsName:SetJustifyH("LEFT")
+    detailsName:SetWordWrap(true)
+    detailsName:SetText("(none selected)")
+    window.detailsName = detailsName
+
+    local priceLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    priceLabel:SetPoint("TOPLEFT", detailsIcon, "BOTTOMLEFT", 0, -14)
+    priceLabel:SetText("Price each:")
+
+    local priceEditBox = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
+    priceEditBox:SetSize(70, 20)
+    priceEditBox:SetAutoFocus(false)
+    priceEditBox:SetNumeric(true)
+    priceEditBox:SetPoint("LEFT", priceLabel, "RIGHT", 10, 0)
+    window.priceEditBox = priceEditBox
+
+    local durationButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+    durationButton:SetSize(60, 20)
+    durationButton:SetPoint("LEFT", priceEditBox, "RIGHT", 8, 0)
+    durationButton:SetText("-")
+    window.durationButton = durationButton
+    durationButton:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText("Click to cycle the auction duration for this post.", nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    durationButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    durationButton:SetScript("OnClick", function()
+        local labels = GetDurationLabels()
+        local n = #labels
+        local cur = window.currentDurationIndex or 1
+        cur = (cur % n) + 1
+        window.currentDurationIndex = cur
+        durationButton:SetText(labels[cur])
+        RefreshDetailsTotals()
+    end)
+
+    local totalText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    totalText:SetPoint("TOPLEFT", priceLabel, "BOTTOMLEFT", 0, -8)
+    totalText:SetPoint("RIGHT", window, "RIGHT", -14, 0)
+    totalText:SetJustifyH("LEFT")
+    totalText:SetWordWrap(true)
+    totalText:SetText("")
+    window.totalText = totalText
+
+    local depositText = window:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    depositText:SetPoint("TOPLEFT", totalText, "BOTTOMLEFT", 0, -4)
+    depositText:SetPoint("RIGHT", window, "RIGHT", -14, 0)
+    depositText:SetJustifyH("LEFT")
+    depositText:SetText("")
+    window.depositText = depositText
+
+    priceEditBox:SetScript("OnTextChanged", function() RefreshDetailsTotals() end)
+    priceEditBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+
+    local resetButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+    resetButton:SetSize(140, 20)
+    resetButton:SetPoint("TOPLEFT", depositText, "BOTTOMLEFT", 0, -6)
+    resetButton:SetText("Reset to Suggested")
+    resetButton:SetScript("OnClick", function() RefreshDetailsPanel(GetSelectedEntry()) end)
+    window.resetButton = resetButton
 
     local postButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
     postButton:SetSize(232, 26)
-    postButton:SetPoint("TOPLEFT", selectedText, "BOTTOMLEFT", 0, -34)
+    postButton:SetPoint("TOPLEFT", resetButton, "BOTTOMLEFT", 0, -12)
     postButton:SetText("Post Selected")
     postButton:SetScript("OnClick", PostSelectedEntry)
     window.postButton = postButton
+
+    -- Nothing selected yet at creation time - RefreshDetailsPanel can't be
+    -- used here since it checks `flaggedWindow`, which isn't assigned
+    -- until this function returns below; just disable directly instead.
+    priceEditBox:Disable()
+    durationButton:Disable()
+    resetButton:Disable()
 
     -- A hover tooltip (like the "?" help icon pattern), not permanent
     -- inline text - the window is sized to fit its controls, not a long
@@ -1198,7 +1353,7 @@ local function CreateFlaggedWindow()
     local helpIconText = helpIcon:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     helpIconText:SetAllPoints()
     helpIconText:SetText("|cffffd200(?)|r")
-    local helpText = "Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. Posting advances the selection to the next flagged item automatically."
+    local helpText = "Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. The panel below shows exactly what posting will do - edit the price or click the duration button to change either before you post. Posting advances the selection to the next flagged item automatically."
     helpIcon:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(helpText, nil, nil, nil, nil, true)

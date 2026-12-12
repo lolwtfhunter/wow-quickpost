@@ -1589,6 +1589,71 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     those rates - a wrong number would be worse than no number. On an
     old-API client (this project's actual primary target, "Forever",
     interface 16001), expect the price lines but no deposit line.
+- **v2.39: the Flagged for Auction window gained a persistent, always-
+  visible details panel (price, duration, total, deposit) below the list,
+  with the price and duration both editable before posting - replacing
+  v2.38's hover-only tooltip preview for the SELECTED item specifically
+  (the hover tooltip on every row is unchanged/still there too, for
+  glancing at an item before selecting it).**
+  - **Why not just extend the hover tooltip**: the user explicitly asked
+    for this to not be hover-only, and to support editing the price/
+    duration - neither of which a tooltip (which disappears the moment
+    the mouse leaves) can do. The old `selectedText` FontString ("Selected:
+    X xN") was replaced outright by a small panel: item icon+name, a
+    "Price each:" editable `EditBox` (`priceEditBox`), a duration-cycle
+    button (`durationButton`, cycles through `GetDurationLabels()` same as
+    the main Options panel's duration setting), a total line, and a
+    deposit line (same best-effort NewAH-only `ComputeDepositPreview` the
+    row hover tooltip already used, factored out and moved earlier in the
+    file - see below).
+  - **`RefreshDetailsPanel(entry)`** (new, right after `GetSelectedEntry`)
+    populates all of this fresh from the entry's own computed suggestion
+    - called from `SelectIndex` on every selection change, which is also
+    what runs after every bag rescan (`ReselectAfter` always ends by
+    calling `SelectIndex`) - so the panel can never show stale data for
+    the wrong item. Critically, it's called on EVERY selection change, not
+    just the first - so an edit left in the price box for a previously
+    selected item never leaks onto a newly selected one; editing is
+    explicitly scoped to "whatever's about to be posted right now," not a
+    persistent per-item override store (simpler, and matches the actual
+    ask - "quickly edit... in case they want to change it").
+  - **`RefreshDetailsTotals()`** (new) recomputes just the total/deposit
+    lines from whatever's CURRENTLY in the price box/duration button,
+    without touching either - wired to the price box's `OnTextChanged` and
+    the duration button's `OnClick`, so editing either one updates the
+    other derived numbers live without ever overwriting the user's own
+    edit.
+  - **Posting now reads the override straight back out of these controls**:
+    `PostSingleEntry(entry, priceOverride, durationOverride)` gained two
+    new optional parameters (nil preserves the exact old behavior - the
+    other caller, `AHQuickPost_PostHoveredKey`, passes neither and is
+    unaffected) - a positive `priceOverride` is used as-is instead of
+    calling `ComputePrice`, and `durationOverride` replaces
+    `ResolveDuration`'s result. `PostSelectedEntry` passes
+    `flaggedWindow.priceEditBox:GetNumber()` and
+    `flaggedWindow.currentDurationIndex` every time - since the box is
+    always pre-filled with the computed suggestion (never blank unless
+    there's genuinely no price data yet), this is always "whatever's
+    showing," whether or not the user actually touched it. A price of 0
+    (an untouched box when `ComputePrice` had no data) still falls through
+    to the original no-price-data/live-scan-retry path unchanged, since
+    `priceOverride and priceOverride > 0` is false for it.
+  - **`ComputeDepositPreview` moved from just before `GetRow` (where
+    v2.38 first added it, solely for the row hover tooltip) up to right
+    after `ResolveDuration`'s own definition**, and gained a third,
+    optional `durationOverride` parameter - needed because
+    `RefreshDetailsPanel`/`RefreshDetailsTotals` (both much earlier in the
+    file than `GetRow`) also need to call it, and Lua resolves a `local
+    function`'s visibility lexically from its definition point onward, not
+    by call time - this is the same forward-declaration gotcha this
+    project has hit (and documented) twice before in the v2.37 entries
+    above. The row hover tooltip's own call site is unchanged other than
+    now being able to pass a duration if it ever needs to - it still
+    doesn't, since a row that isn't selected has no "chosen" duration to
+    use.
+  - Window height bumped 360 -> 510 to fit the new panel (estimated, not
+    measured - same caveat as every other fixed `CONTENT_HEIGHT` constant
+    in this project; bump further if it ever looks clipped in-game).
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
