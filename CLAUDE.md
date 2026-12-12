@@ -1697,6 +1697,19 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     its own line below the price row, rather than squeezed onto the same
     row as the price box, since the money input widget alone is wider
     than the old raw-copper box was).
+- **v2.41: "If sold"/"If unsold" became "Net if sold"/"Net if unsold" -
+  the deposit's cost now comes out of the sold figure too, not just the
+  unsold one.** v2.40 showed the raw total for "If sold" on the theory
+  that the deposit refunds on a successful sale (standard WotLK/Classic
+  AH behavior) - the user explicitly asked for the deposit treated as
+  spent the moment you post either way, so "If sold" is now `Total -
+  Deposit`, not `Total` alone. Whether that matches this particular
+  private server's actual deposit-refund behavior is beside the point -
+  this is the accounting the user wants displayed, framed as "estimated
+  net return." The color now follows the SIGN of the net figure (red if
+  the deposit alone would exceed the total - an underpriced or
+  near-worthless item) rather than always green, since "net if sold" can
+  genuinely be negative for a cheap item with a disproportionate deposit.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

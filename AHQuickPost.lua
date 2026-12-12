@@ -921,13 +921,18 @@ local function UpdateTotalsDisplay(w, entry, unitPrice, qty, duration, source)
     if unitPrice and unitPrice > 0 then
         local total = unitPrice * qty
         w.totalText:SetText(("Total: %s (x%d%s)"):format(FormatMoney(total), qty, source and (", " .. source) or ""))
-        -- Both real outcomes of posting, not a single blended "profit" -
-        -- the deposit refunds if it sells and is only actually lost if it
-        -- doesn't, so showing just one number would misstate one of the
-        -- two cases.
-        local profitLine = ("If sold: |cff40ff40+%s|r"):format(FormatMoney(total))
+        -- Net return for both real outcomes of posting, not the raw
+        -- total - the user explicitly asked for the deposit's cost to
+        -- come out of the "if sold" figure too (treated as spent the
+        -- moment you post, not assumed refunded), so both numbers here
+        -- are genuinely what you're left with afterward, not a sticker
+        -- price.
+        local netIfSold = total - (deposit or 0)
+        local soldColor = netIfSold >= 0 and "|cff40ff40" or "|cffff4040"
+        local soldSign = netIfSold >= 0 and "+" or "-"
+        local profitLine = ("Net if sold: %s%s%s|r"):format(soldColor, soldSign, FormatMoney(math.abs(netIfSold)))
         if deposit then
-            profitLine = profitLine .. ("   If unsold: |cffff4040-%s|r"):format(FormatMoney(deposit))
+            profitLine = profitLine .. ("   Net if unsold: |cffff4040-%s|r"):format(FormatMoney(deposit))
         end
         w.profitText:SetText(profitLine)
     else
