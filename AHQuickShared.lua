@@ -675,10 +675,11 @@ end
 -- for another addon's own tooltip attachment to collide with.
 --
 -- The background/border textures are cached on the tooltip itself
--- (`tooltip.AHQuickBoxXxx`) and reused across calls - safe because
--- flagging is mutually exclusive and a suggestion never fires on an
--- already-flagged item, so at most one of the three modules ever wants to
--- show a box for a given item. These are plain textures parented directly
+-- (`tooltip.AHQuickBoxXxx`) and reused across calls - safe whether one
+-- module wants a box or several do for the same item (e.g. AH QuickVendor
+-- flagged it AND AH QuickSuggest has its own vendor/auction suggestion -
+-- v2.33+ merges these into one box instead of two competing ones, see
+-- AppendBoxedTooltipLine below). These are plain textures parented directly
 -- to GameTooltip, not something Blizzard's own `ClearLines()` knows to
 -- hide - a custom texture persists (and, since it's anchored live to a
 -- reused `GameTooltipTextLeftN` FontString, visually follows that
@@ -726,6 +727,105 @@ local BRAND_R, BRAND_G, BRAND_B = 0.2, 1.0, 0.6
 -- two-column tooltip rows (`AddDoubleLine`) rather than hand-positioned
 -- textures, since that's the native way to get a right-aligned value next
 -- to a left-aligned label in a GameTooltip.
+-- `diff.isGood`'s value color - factored out since both a fresh box
+-- (RenderBoxedTooltipLine) and a row appended into an already-open one
+-- (AppendBoxedTooltipLine, see below) need it identically.
+local function DiffValueColor(diff)
+    if diff.isGood == nil then
+        return 0.9, 0.9, 0.9
+    elseif diff.isGood then
+        return 0.3, 1.0, 0.3
+    else
+        return 1.0, 0.45, 0.35
+    end
+end
+
+-- A fixed, modest font size (not the full-size GameTooltipHeaderText used
+-- in v2.17/2.18) - the user asked for the text/icons to be smaller and
+-- more subtle, and a long key hint (e.g. "(CTRL-CAPSLOCK)") at the bigger
+-- size was also a big driver of the box crowding/overlapping neighboring
+-- tooltip lines. `preset` colors this specific row - when multiple
+-- entries share one box (see AppendBoxedTooltipLine), each row keeps its
+-- own preset's color even though the box's border follows only the first.
+local function StyleActionLine(actionFS, preset)
+    if not actionFS then return end
+    actionFS:SetFont("Fonts\\FRIZQT__.TTF", 11, "OUTLINE")
+    actionFS:SetTextColor(preset.r, preset.g, preset.b)
+end
+
+local function StyleDiffLine(diffLeftFS, diffRightFS)
+    if diffLeftFS then diffLeftFS:SetFont("Fonts\\FRIZQT__.TTF", 10) end
+    if diffRightFS then diffRightFS:SetFont("Fonts\\FRIZQT__.TTF", 10, "OUTLINE") end
+end
+
+-- Measures and (re)positions the single shared background/border for the
+-- box anchored at `headerFS` - called once by RenderBoxedTooltipLine when
+-- starting a fresh box, and again by AppendBoxedTooltipLine every time a
+-- later entry extends the same box downward within the same pass, so the
+-- box always currently covers exactly its own content, no more, no less.
+local function UpdateBoxFrame(tooltip, headerFS)
+    local borderPreset = tooltip.AHQuickBoxPreset
+    if not (headerFS and borderPreset) then return end
+
+    -- Always the tooltip's own full width now, for every box (plain
+    -- "Flagged for..." lines included) - the user asked for the
+    -- flagged-item boxes to look uniform with the (necessarily wider,
+    -- to fit a right-aligned value) suggestion boxes, rather than some
+    -- boxes hugging their own short content and others spanning wide.
+    local width = (tooltip:GetWidth() or 200) - 16
+    -- Measured as "how far down from our own first line's top is the
+    -- tooltip's OWN current bottom edge", not a before/after delta around
+    -- the `tooltip:Show()` the caller already did (tried in v2.29,
+    -- reverted in v2.30 - see CLAUDE.md). At the moment of that `:Show()`
+    -- call, our own lines (now possibly spanning several entries merged
+    -- into one box - see AppendBoxedTooltipLine) are always the last thing
+    -- in the tooltip so far (nothing later in the postcall chain has run
+    -- yet) - so the tooltip's current bottom edge already IS the bottom of
+    -- our own content, with no dependency on whether some earlier
+    -- postcall's lines had already been flushed into a measurable height
+    -- by an earlier `:Show()` call or not, and no second `:Show()` call
+    -- needed to find out.
+    local tooltipTop = tooltip:GetTop() or 0
+    local tooltipHeight = tooltip:GetHeight() or 0
+    local headerTop = headerFS:GetTop() or tooltipTop
+    local height = math.max(headerTop - (tooltipTop - tooltipHeight), 10) + 6
+
+    local bg = tooltip.AHQuickBoxBG
+    if not bg then
+        bg = tooltip:CreateTexture(nil, "BACKGROUND")
+        tooltip.AHQuickBoxBG = bg
+    end
+    -- A neutral, slightly-lighter-than-the-tooltip panel color, the
+    -- same for every preset - a flat tint of the preset color here
+    -- read as a muddy smear (reported by the user with a screenshot)
+    -- rather than a clean card. The preset color instead goes on a
+    -- thin border below, which is what actually reads as "boxed".
+    bg:SetColorTexture(BOX_PANEL_R, BOX_PANEL_G, BOX_PANEL_B, BOX_PANEL_A)
+    bg:ClearAllPoints()
+    bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -6, 3)
+    bg:SetSize(width, height)
+    bg:Show()
+
+    local function Edge(key, point1, point2, w, h)
+        local edge = tooltip[key]
+        if not edge then
+            edge = tooltip:CreateTexture(nil, "BORDER")
+            tooltip[key] = edge
+        end
+        edge:SetColorTexture(borderPreset.r, borderPreset.g, borderPreset.b, 0.9)
+        edge:ClearAllPoints()
+        edge:SetPoint(point1, bg, point1, 0, 0)
+        edge:SetPoint(point2, bg, point2, 0, 0)
+        if w then edge:SetWidth(w) end
+        if h then edge:SetHeight(h) end
+        edge:Show()
+    end
+    Edge("AHQuickBoxEdgeTop", "TOPLEFT", "TOPRIGHT", nil, 1)
+    Edge("AHQuickBoxEdgeBottom", "BOTTOMLEFT", "BOTTOMRIGHT", nil, 1)
+    Edge("AHQuickBoxEdgeLeft", "TOPLEFT", "BOTTOMLEFT", 1, nil)
+    Edge("AHQuickBoxEdgeRight", "TOPRIGHT", "BOTTOMRIGHT", 1, nil)
+end
+
 local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
     tooltip:AddLine(" ")
     local headerIdx = tooltip:NumLines() + 1
@@ -736,14 +836,7 @@ local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
     local diffIdx
     if diff and diff.label and diff.text then
         diffIdx = tooltip:NumLines() + 1
-        local vr, vg, vb
-        if diff.isGood == nil then
-            vr, vg, vb = 0.9, 0.9, 0.9
-        elseif diff.isGood then
-            vr, vg, vb = 0.3, 1.0, 0.3
-        else
-            vr, vg, vb = 1.0, 0.45, 0.35
-        end
+        local vr, vg, vb = DiffValueColor(diff)
         tooltip:AddDoubleLine(diff.label, diff.text, 0.8, 0.8, 0.8, vr, vg, vb)
     end
 
@@ -751,81 +844,45 @@ local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
     local actionFS = _G[tooltip:GetName() .. "TextLeft" .. actionIdx]
     local diffLeftFS = diffIdx and _G[tooltip:GetName() .. "TextLeft" .. diffIdx]
     local diffRightFS = diffIdx and _G[tooltip:GetName() .. "TextRight" .. diffIdx]
-    if headerFS then
-        headerFS:SetFont("Fonts\\FRIZQT__.TTF", 10)
-    end
-    if actionFS then
-        -- A fixed, modest font size (not the full-size GameTooltipHeaderText
-        -- used in v2.17/2.18) - the user asked for the text/icons to be
-        -- smaller and more subtle, and a long key hint (e.g.
-        -- "(CTRL-CAPSLOCK)") at the bigger size was also a big driver of
-        -- the box crowding/overlapping neighboring tooltip lines.
-        actionFS:SetFont("Fonts\\FRIZQT__.TTF", 11, "OUTLINE")
-        actionFS:SetTextColor(preset.r, preset.g, preset.b)
-    end
-    if diffLeftFS then diffLeftFS:SetFont("Fonts\\FRIZQT__.TTF", 10) end
-    if diffRightFS then diffRightFS:SetFont("Fonts\\FRIZQT__.TTF", 10, "OUTLINE") end
+    if headerFS then headerFS:SetFont("Fonts\\FRIZQT__.TTF", 10) end
+    StyleActionLine(actionFS, preset)
+    StyleDiffLine(diffLeftFS, diffRightFS)
 
     tooltip:Show() -- finalize layout (width/height) now that the font is set
 
-    if headerFS and actionFS then
-        -- Always the tooltip's own full width now, for every box (plain
-        -- "Flagged for..." lines included) - the user asked for the
-        -- flagged-item boxes to look uniform with the (necessarily wider,
-        -- to fit a right-aligned value) suggestion boxes, rather than some
-        -- boxes hugging their own short content and others spanning wide.
-        local width = (tooltip:GetWidth() or 200) - 16
-        -- Measured as "how far down from our own first line's top is the
-        -- tooltip's OWN current bottom edge", not a before/after delta
-        -- around the `tooltip:Show()` above (tried in v2.29, reverted in
-        -- v2.30 - see CLAUDE.md). At the moment of that `:Show()` call,
-        -- our own lines are always the last thing in the tooltip (nothing
-        -- later in the postcall chain has run yet, whether or not we're
-        -- guaranteed to end up last overall) - so the tooltip's current
-        -- bottom edge already IS the bottom of our own content, with no
-        -- dependency on whether some earlier postcall's lines had already
-        -- been flushed into a measurable height by an earlier `:Show()`
-        -- call or not, and no second `:Show()` call needed to find out.
-        local tooltipTop = tooltip:GetTop() or 0
-        local tooltipHeight = tooltip:GetHeight() or 0
-        local headerTop = headerFS:GetTop() or tooltipTop
-        local height = math.max(headerTop - (tooltipTop - tooltipHeight), 10) + 6
+    tooltip.AHQuickBoxHeaderFS = headerFS -- read by AppendBoxedTooltipLine if another module adds to this same box later this pass
+    tooltip.AHQuickBoxPreset = preset -- the box's border color, fixed to whichever entry opened it
+    UpdateBoxFrame(tooltip, headerFS)
+end
 
-        local bg = tooltip.AHQuickBoxBG
-        if not bg then
-            bg = tooltip:CreateTexture(nil, "BACKGROUND")
-            tooltip.AHQuickBoxBG = bg
-        end
-        -- A neutral, slightly-lighter-than-the-tooltip panel color, the
-        -- same for every preset - a flat tint of the preset color here
-        -- read as a muddy smear (reported by the user with a screenshot)
-        -- rather than a clean card. The preset color instead goes on a
-        -- thin border below, which is what actually reads as "boxed".
-        bg:SetColorTexture(BOX_PANEL_R, BOX_PANEL_G, BOX_PANEL_B, BOX_PANEL_A)
-        bg:ClearAllPoints()
-        bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -6, 3)
-        bg:SetSize(width, height)
-        bg:Show()
+-- Adds a second (or later) entry's rows into a box another module already
+-- opened THIS SAME tooltip-refresh pass (see Shared.AddBoxedTooltipLine's
+-- pass tracking) - no new spacer/header/branding line, just this entry's
+-- own action (+ optional diff) row appended right where the box's content
+-- currently ends, then the shared box frame is re-measured to cover the
+-- new, taller content. This is what lets e.g. AH QuickVendor's "Flagged
+-- for Vendor" and AH QuickSuggest's "Suggestion: ..." show in one box
+-- instead of two competing ones when both apply to the same item.
+local function AppendBoxedTooltipLine(tooltip, preset, icon, text, diff)
+    local actionIdx = tooltip:NumLines() + 1
+    tooltip:AddLine(("|T%s:12:12:0:0|t %s"):format(icon, text))
 
-        local function Edge(key, point1, point2, w, h)
-            local edge = tooltip[key]
-            if not edge then
-                edge = tooltip:CreateTexture(nil, "BORDER")
-                tooltip[key] = edge
-            end
-            edge:SetColorTexture(preset.r, preset.g, preset.b, 0.9)
-            edge:ClearAllPoints()
-            edge:SetPoint(point1, bg, point1, 0, 0)
-            edge:SetPoint(point2, bg, point2, 0, 0)
-            if w then edge:SetWidth(w) end
-            if h then edge:SetHeight(h) end
-            edge:Show()
-        end
-        Edge("AHQuickBoxEdgeTop", "TOPLEFT", "TOPRIGHT", nil, 1)
-        Edge("AHQuickBoxEdgeBottom", "BOTTOMLEFT", "BOTTOMRIGHT", nil, 1)
-        Edge("AHQuickBoxEdgeLeft", "TOPLEFT", "BOTTOMLEFT", 1, nil)
-        Edge("AHQuickBoxEdgeRight", "TOPRIGHT", "BOTTOMRIGHT", 1, nil)
+    local diffIdx
+    if diff and diff.label and diff.text then
+        diffIdx = tooltip:NumLines() + 1
+        local vr, vg, vb = DiffValueColor(diff)
+        tooltip:AddDoubleLine(diff.label, diff.text, 0.8, 0.8, 0.8, vr, vg, vb)
     end
+
+    local actionFS = _G[tooltip:GetName() .. "TextLeft" .. actionIdx]
+    local diffLeftFS = diffIdx and _G[tooltip:GetName() .. "TextLeft" .. diffIdx]
+    local diffRightFS = diffIdx and _G[tooltip:GetName() .. "TextRight" .. diffIdx]
+    StyleActionLine(actionFS, preset)
+    StyleDiffLine(diffLeftFS, diffRightFS)
+
+    tooltip:Show() -- finalize layout again now that this row's font is set
+
+    UpdateBoxFrame(tooltip, tooltip.AHQuickBoxHeaderFS)
 end
 
 -- A box rendered while running in the *middle* of other addons' own
@@ -880,13 +937,42 @@ end
 -- now purely whatever `tooltip:GetWidth()` already is at the moment of our
 -- own synchronous render, full stop - no later correction pass to ever
 -- visibly nudge it again.
+--
+-- v2.33: the above all still holds for Shared.AddBoxedTooltipLine itself,
+-- just below - it's still one synchronous render (or append) per call,
+-- nothing deferred. What's new is that a call can now join an
+-- already-open box instead of always drawing its own - see
+-- AppendBoxedTooltipLine above and the pass-tracking hook immediately
+-- below it.
+
+-- Resets the "a box has already been started this pass" marker on every
+-- `ClearLines()` - which Blizzard calls at the very start of EVERY
+-- tooltip rebuild (same item re-shown or not), strictly before any
+-- postcall runs. This is what tells "another module calling
+-- AddBoxedTooltipLine later in THIS SAME rebuild" (append into the box
+-- already open) apart from "a LATER, separate rebuild of the same item"
+-- (must start fresh, or entries would pile up forever on every refresh a
+-- live price scanner triggers). Only touches a boolean field, no visuals,
+-- so unlike the old OnTooltipCleared-driven hide logic (removed in v2.25
+-- for causing flicker - see the big comment above), there's nothing here
+-- for a same-item rebuild to visibly flicker.
+GameTooltip:HookScript("OnTooltipCleared", function(tooltip)
+    tooltip.AHQuickBoxPassActive = nil
+end)
+
 function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     local preset = BOX_PRESETS[presetName]
     if not preset then return end
 
     local _, link = tooltip:GetItem()
     tooltip.AHQuickBoxLink = link -- read by hidePoller below
-    RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
+
+    if tooltip.AHQuickBoxPassActive and tooltip.AHQuickBoxHeaderFS then
+        AppendBoxedTooltipLine(tooltip, preset, icon, text, diff)
+    else
+        tooltip.AHQuickBoxPassActive = true
+        RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
+    end
 end
 
 -- Polls a few times a second (not once per tooltip rebuild, see above) -
@@ -911,6 +997,8 @@ hidePoller:SetScript("OnUpdate", function(self, elapsed)
     if stillValid then return end
 
     tooltip.AHQuickBoxLink = nil
+    tooltip.AHQuickBoxHeaderFS = nil
+    tooltip.AHQuickBoxPreset = nil
     if tooltip.AHQuickBoxBG then tooltip.AHQuickBoxBG:Hide() end
     if tooltip.AHQuickBoxEdgeTop then tooltip.AHQuickBoxEdgeTop:Hide() end
     if tooltip.AHQuickBoxEdgeBottom then tooltip.AHQuickBoxEdgeBottom:Hide() end

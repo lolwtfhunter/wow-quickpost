@@ -1183,6 +1183,61 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   direction that matters (don't auto-vendor something explicitly mailed) is
   handled entirely from AHQuickVendor's side via `IsItemFlagged("mail", ...)`
   above.
+- **v2.33: a flagged item and a suggestion could both try to show a box on
+  the same tooltip, and only sometimes.** The user's screenshot showed an
+  item with BOTH AH QuickVendor's "Flagged for Vendor" box AND AH
+  QuickSuggest's own "Suggestion: Vendor it" box stacked below it - two
+  separate bordered boxes, each with its own "AH QuickPost" header, wasting
+  space. The old design (see the big comment above
+  `Shared.AddBoxedTooltipLine` in `AHQuickShared.lua`) assumed this could
+  never happen: `AHQuickSuggest.lua`'s `OnTooltipItem` explicitly skipped
+  anything `AHQuickShared.IsItemFlagged("mail"/"vendor", itemID)` already
+  returned true for, on the theory that flagging and suggesting were
+  mutually exclusive. That broke the moment v2.32 added the grey-item
+  auto-vendor rule: `IsItemFlagged("vendor", ...)` only ever reflects AH
+  QuickVendor's EXPLICIT `db.flagged` table, not its internal grey-quality
+  rule - so a grey item auto-flagged (not explicitly flagged) sailed right
+  past that check, and both AH QuickVendor's and AH QuickSuggest's boxes
+  rendered. An explicitly-flagged item never hit the bug (the check caught
+  it correctly) - which is exactly the "not shown for all items"
+  inconsistency the user noticed. Fix has two parts:
+  1. `AHQuickSuggest.lua`'s `OnTooltipItem` no longer skips flagged items at
+     all - the suggestion computes and shows regardless of mail/vendor flag
+     state, per the user's explicit ask ("I would like the suggestion to
+     still be present, even if the item is already flagged").
+  2. `AHQuickShared.lua`'s box system now MERGES multiple modules' boxes for
+     the same item into one, instead of relying on "only one module ever
+     wants a box" to avoid collisions. `Shared.AddBoxedTooltipLine` tracks
+     whether a box has already been opened THIS SAME tooltip-refresh pass
+     (`tooltip.AHQuickBoxPassActive`, a plain boolean - not to be confused
+     with `tooltip.AHQuickBoxLink`, which persists across passes for the
+     hide-poller's benefit and deliberately isn't reused for this): the
+     first call this pass renders a fresh box as before
+     (`RenderBoxedTooltipLine`); every later call this same pass appends
+     its own action(+diff) row into the box already open
+     (`AppendBoxedTooltipLine`, new) - same header, same border, just a
+     taller box. The pass marker resets on every `GameTooltip`
+     `OnTooltipCleared` (fired at the very start of every tooltip rebuild,
+     same item re-shown or not, strictly before any postcall runs) so a
+     LATER, separate rebuild of the same flagged item still starts fresh
+     rather than appending forever on every refresh a live price scanner
+     triggers. This reuses `OnTooltipCleared` for the first time since
+     v2.19-2.24's reactive-hide design was removed in v2.25 for causing
+     flicker - but that flicker came from visibly hiding/showing textures
+     on every fire; this hook only flips an invisible boolean, so it
+     carries none of that risk. The box's border color is fixed to
+     whichever entry opened it (`tooltip.AHQuickBoxPreset`, set once by
+     `RenderBoxedTooltipLine`, read but never overwritten by
+     `AppendBoxedTooltipLine`) even when a later entry's own preset
+     differs (e.g. vendor orange box, auction-blue suggestion text inside
+     it) - a deliberate simplification over a multi-color border. The
+     measure-and-resize logic itself (`UpdateBoxFrame`, factored out of the
+     old `RenderBoxedTooltipLine` body) is unchanged from v2.30/v2.31's
+     technique: both the fresh-render and the append path call
+     `tooltip:Show()` then measure from the header's top to the tooltip's
+     current bottom edge, still a single `:Show()` per call, nothing
+     deferred to a later frame - the merge is purely about not drawing a
+     SECOND independent box, not a new rendering technique.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

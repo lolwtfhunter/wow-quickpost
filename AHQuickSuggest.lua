@@ -492,10 +492,16 @@ local function OnTooltipItem(tooltip)
     local itemID = GetItemIDFromLink(link)
     if not itemID then return end
 
-    -- Already decided one way or the other - nothing to suggest.
-    if AHQuickShared.IsItemFlagged("mail", itemID) or AHQuickShared.IsItemFlagged("vendor", itemID) then
-        return
-    end
+    -- Flagged items used to be skipped entirely here (nothing to suggest,
+    -- the thinking went, once you'd already decided). But AH QuickVendor's
+    -- grey-item auto-flag rule (v2.32) meant most grey junk silently never
+    -- got a suggestion box at all, while anything explicitly flagged
+    -- showed its "Flagged for..." box with no suggestion alongside it -
+    -- inconsistent, and the user asked for the suggestion to keep showing
+    -- either way. AHQuickShared.AddBoxedTooltipLine now merges this
+    -- module's box into AH QuickMail's/QuickVendor's own box for the same
+    -- item (same tooltip-refresh pass) rather than drawing a second,
+    -- competing one, so showing both is no longer redundant screen space.
 
     -- User asked to stop seeing suggestions for this specific item (the
     -- toggle-ignore key, or the Ignored Items list in Options) - reversible,
