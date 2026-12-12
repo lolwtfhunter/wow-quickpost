@@ -576,10 +576,6 @@ end
 -- Options panel (registered as its own Settings category, same pattern as
 -- AH QuickPost's, but entirely separate code/state).
 -- ---------------------------------------------------------------------------
-local function CaptureKeyLabel(key)
-    return key or "Not Bound"
-end
-
 -- AddHelpText/AddSeparator are generic layout helpers, and the whole
 -- Profiles section (dropdown, buttons, popup dialogs) is now shared code
 -- in AHQuickShared.lua as AHQuickShared.BuildProfileSection, since the
@@ -623,209 +619,17 @@ local function BuildOptionsPanel()
 
     local profileSep = AddSeparator(panel, profileListText)
 
-    local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    keyLabel:SetPoint("TOPLEFT", profileSep, "BOTTOMLEFT", 0, -16)
-    keyLabel:SetText("Mail/Auction flag key (default):")
+    -- Flagging keybinds (combined Mail/Auction, granular toggle, and the
+    -- Mail-only/Auction-only keys that toggle reveals) all live in ONE
+    -- place now - AH QuickPost's top-level Options panel, not split
+    -- between here and there - see its "Mail/Auction Flagging" section.
+    local keyNote = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    keyNote:SetPoint("TOPLEFT", profileSep, "BOTTOMLEFT", 0, -16)
+    keyNote:SetWidth(520)
+    keyNote:SetJustifyH("LEFT")
+    keyNote:SetText("Flagging keybinds (including the default combined Mail/Auction key) are set in AH QuickPost's main Options panel - see its \"Mail/Auction Flagging\" section.")
 
-    local keyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    keyButton:SetSize(160, 24)
-    keyButton:SetPoint("LEFT", keyLabel, "RIGHT", 12, 0)
-    keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")))
-
-    local captureFrame = CreateFrame("Frame", nil, panel)
-    captureFrame:Hide()
-    captureFrame:EnableKeyboard(true)
-    captureFrame:EnableMouse(true)
-    captureFrame:SetPropagateKeyboardInput(false)
-
-    local function StopCapture()
-        captureFrame:Hide()
-        keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")))
-    end
-
-    local function ApplyKey(key)
-        local existing = GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")
-        if existing then
-            SetBinding(existing, nil)
-        end
-        SetBinding(key, "AHQUICKMAIL_TOGGLEFLAG")
-        SaveBindings(GetCurrentBindingSet())
-        StopCapture()
-    end
-
-    keyButton:SetScript("OnClick", function()
-        keyButton:SetText("Press a key...")
-        captureFrame:Show()
-    end)
-
-    captureFrame:SetScript("OnKeyDown", function(self, key)
-        if key == "ESCAPE" then
-            StopCapture()
-            return
-        end
-        if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL"
-            or key == "LALT" or key == "RALT" or key == "UNKNOWN" then
-            return
-        end
-        local prefix = ""
-        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
-        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
-        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
-        ApplyKey(prefix .. key)
-    end)
-
-    captureFrame:SetScript("OnMouseDown", function(self, button)
-        local prefix = ""
-        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
-        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
-        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
-        ApplyKey(prefix .. button)
-    end)
-
-    local clearButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    clearButton:SetSize(70, 24)
-    clearButton:SetPoint("LEFT", keyButton, "RIGHT", 8, 0)
-    clearButton:SetText("Clear")
-    clearButton:SetScript("OnClick", function()
-        local existing = GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")
-        if existing then
-            SetBinding(existing, nil)
-            SaveBindings(GetCurrentBindingSet())
-        end
-        StopCapture()
-    end)
-
-    local keyHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    keyHelp:SetPoint("TOPLEFT", keyLabel, "BOTTOMLEFT", 0, -4)
-    keyHelp:SetWidth(520)
-    keyHelp:SetJustifyH("LEFT")
-    keyHelp:SetText("Works anywhere, not just at a mailbox. Flags the item for BOTH mailing (Fill Mail below) AND AH QuickPost's Flagged for Auction window - this is the key most people want.")
-
-    -- Granular mode: off by default (a single combined flagging key).
-    -- Turning it on reveals a separate Mail-only key below (an Auction-only
-    -- key lives in AH QuickPost's own panel, since that's the module that
-    -- owns it) - the combined key above keeps working exactly the same
-    -- either way.
-    local granularButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    granularButton:SetSize(220, 24)
-    granularButton:SetPoint("TOPLEFT", keyHelp, "BOTTOMLEFT", 0, -12)
-
-    local granularHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    granularHelp:SetPoint("TOPLEFT", granularButton, "BOTTOMLEFT", 0, -4)
-    granularHelp:SetWidth(520)
-    granularHelp:SetJustifyH("LEFT")
-    granularHelp:SetText("When on, lets you bind separate keys for Mail-only and Auction-only flags, for finer control than the single combined key above.")
-
-    local mailOnlyKeyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    mailOnlyKeyLabel:SetPoint("TOPLEFT", granularHelp, "BOTTOMLEFT", 0, -16)
-    mailOnlyKeyLabel:SetText("Mail-only flag key (granular):")
-
-    local mailOnlyKeyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    mailOnlyKeyButton:SetSize(160, 24)
-    mailOnlyKeyButton:SetPoint("LEFT", mailOnlyKeyLabel, "RIGHT", 12, 0)
-    mailOnlyKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")))
-
-    local mailOnlyCaptureFrame = CreateFrame("Frame", nil, panel)
-    mailOnlyCaptureFrame:Hide()
-    mailOnlyCaptureFrame:EnableKeyboard(true)
-    mailOnlyCaptureFrame:EnableMouse(true)
-    mailOnlyCaptureFrame:SetPropagateKeyboardInput(false)
-
-    local function StopMailOnlyCapture()
-        mailOnlyCaptureFrame:Hide()
-        mailOnlyKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")))
-    end
-
-    local function ApplyMailOnlyKey(key)
-        local existing = GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")
-        if existing then
-            SetBinding(existing, nil)
-        end
-        SetBinding(key, "AHQUICKMAIL_TOGGLEFLAG_MAILONLY")
-        SaveBindings(GetCurrentBindingSet())
-        StopMailOnlyCapture()
-    end
-
-    mailOnlyKeyButton:SetScript("OnClick", function()
-        mailOnlyKeyButton:SetText("Press a key...")
-        mailOnlyCaptureFrame:Show()
-    end)
-
-    mailOnlyCaptureFrame:SetScript("OnKeyDown", function(self, key)
-        if key == "ESCAPE" then
-            StopMailOnlyCapture()
-            return
-        end
-        if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL"
-            or key == "LALT" or key == "RALT" or key == "UNKNOWN" then
-            return
-        end
-        local prefix = ""
-        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
-        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
-        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
-        ApplyMailOnlyKey(prefix .. key)
-    end)
-
-    mailOnlyCaptureFrame:SetScript("OnMouseDown", function(self, button)
-        local prefix = ""
-        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
-        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
-        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
-        ApplyMailOnlyKey(prefix .. button)
-    end)
-
-    local mailOnlyClearButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    mailOnlyClearButton:SetSize(70, 24)
-    mailOnlyClearButton:SetPoint("LEFT", mailOnlyKeyButton, "RIGHT", 8, 0)
-    mailOnlyClearButton:SetText("Clear")
-    mailOnlyClearButton:SetScript("OnClick", function()
-        local existing = GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")
-        if existing then
-            SetBinding(existing, nil)
-            SaveBindings(GetCurrentBindingSet())
-        end
-        StopMailOnlyCapture()
-    end)
-
-    local mailOnlyKeyHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    mailOnlyKeyHelp:SetPoint("TOPLEFT", mailOnlyKeyLabel, "BOTTOMLEFT", 0, -4)
-    mailOnlyKeyHelp:SetWidth(520)
-    mailOnlyKeyHelp:SetJustifyH("LEFT")
-    mailOnlyKeyHelp:SetText("Flags for mailing only - won't appear in AH QuickPost's Flagged for Auction window. The matching Auction-only key lives in AH QuickPost's own Options panel.")
-
-    -- Invisible anchor, repositioned (not the granular rows' own anchors)
-    -- so keySep always ends up right after whichever of keyHelp/granular-
-    -- Help/mailOnlyKeyHelp is currently the last visible row, without the
-    -- granular rows needing to know about keySep themselves.
-    local keySectionEnd = CreateFrame("Frame", nil, panel)
-    keySectionEnd:SetSize(1, 1)
-
-    local keySep = AddSeparator(panel, keySectionEnd, 0)
-
-    local function RefreshGranularSection()
-        local on = AHQuickShared.IsGranularMailAuction()
-        mailOnlyKeyLabel:SetShown(on)
-        mailOnlyKeyButton:SetShown(on)
-        mailOnlyClearButton:SetShown(on)
-        mailOnlyKeyHelp:SetShown(on)
-        if on then
-            mailOnlyKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")))
-        end
-        granularButton:SetText(on and "Granular Keybinds: ON" or "Granular Keybinds: OFF")
-        keySectionEnd:ClearAllPoints()
-        if on then
-            keySectionEnd:SetPoint("TOPLEFT", mailOnlyKeyHelp, "BOTTOMLEFT", 0, 0)
-        else
-            keySectionEnd:SetPoint("TOPLEFT", granularHelp, "BOTTOMLEFT", 0, 0)
-        end
-        if UpdateContentHeight then UpdateContentHeight() end
-    end
-
-    granularButton:SetScript("OnClick", function()
-        AHQuickShared.SetGranularMailAuction(not AHQuickShared.IsGranularMailAuction())
-        RefreshGranularSection()
-    end)
+    local keySep = AddSeparator(panel, keyNote)
 
     -- Default recipient
     local recipientLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -868,6 +672,7 @@ local function BuildOptionsPanel()
         local text = self:GetText()
         if text ~= "" then
             db.recipient = text
+            AHQuickShared.RecordTextHistory("mailRecipient", text)
         end
         self:ClearFocus()
     end)
@@ -875,6 +680,7 @@ local function BuildOptionsPanel()
         local text = self:GetText()
         if text ~= "" then
             db.recipient = text
+            AHQuickShared.RecordTextHistory("mailRecipient", text)
         end
     end)
     -- Also commit on every keystroke (not just Enter/tab-away/Save): if
@@ -890,13 +696,37 @@ local function BuildOptionsPanel()
         end
     end)
 
-    local recipientHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    recipientHelp:SetPoint("TOPLEFT", recipientLabel, "BOTTOMLEFT", 0, -4)
-    recipientHelp:SetWidth(520)
-    recipientHelp:SetJustifyH("LEFT")
-    recipientHelp:SetText("Supports the same name autocomplete as the Send Mail recipient box. Auto-filled into that box whenever it's empty - type over it at the mailbox for a one-off recipient without changing this default.")
+    -- Suggestion dropdown: recipients typed before (MRU, account-wide) plus
+    -- every character name this account has logged in with this addon on -
+    -- the closest thing to "my alts" an addon can see without a Blizzard
+    -- API for it. Picking one fills the box and commits it exactly like
+    -- pressing Enter would.
+    local function GetRecipientSuggestions()
+        local merged, seen = {}, {}
+        for _, name in ipairs(AHQuickShared.GetTextHistory("mailRecipient")) do
+            if not seen[name] then
+                seen[name] = true
+                table.insert(merged, name)
+            end
+        end
+        for _, name in ipairs(AHQuickShared.GetKnownAccountCharacterNames()) do
+            if not seen[name] then
+                seen[name] = true
+                table.insert(merged, name)
+            end
+        end
+        return merged
+    end
+    AHQuickShared.BuildSuggestionDropdown(panel, recipientBox, GetRecipientSuggestions, function(name)
+        recipientBox:SetText(name)
+        db.recipient = name
+        AHQuickShared.RecordTextHistory("mailRecipient", name)
+    end)
 
-    local recipientSep = AddSeparator(panel, recipientHelp)
+    local recipientHelpIcon = AHQuickShared.AddHelpIcon(panel, recipientLabel,
+        "Supports the same name autocomplete as the Send Mail recipient box. Auto-filled into that box whenever it's empty - type over it at the mailbox for a one-off recipient without changing this default. The \"v\" button lists recipients you've used before, plus any of your own alts that have logged in with this addon installed.")
+
+    local recipientSep = AddSeparator(panel, recipientBox, -14)
 
     local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     flaggedLabel:SetPoint("TOPLEFT", recipientSep, "BOTTOMLEFT", 0, -16)
@@ -941,7 +771,7 @@ local function BuildOptionsPanel()
     -- list itself now lives in its own fixed-height nested scroll box (see
     -- AHQuickShared.BuildFlaggedItemsSection), so this no longer needs to
     -- grow with the flagged count like it used to.
-    local CONTENT_HEIGHT = 620 -- tall enough for the granular keybind rows too, when shown
+    local CONTENT_HEIGHT = 480 -- flagging keybinds moved to AH QuickPost's panel (v2.37), so this shrank back down
     UpdateContentHeight = function()
         SetContentHeight(CONTENT_HEIGHT)
     end
@@ -987,8 +817,6 @@ local function BuildOptionsPanel()
 
     local function RefreshAll()
         RefreshProfiles()
-        keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")))
-        RefreshGranularSection()
         recipientBox:SetText(db.recipient or "")
         flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
         RefreshFlaggedList()
@@ -996,7 +824,6 @@ local function BuildOptionsPanel()
     end
     outerPanel:SetScript("OnShow", RefreshAll)
     RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile
-    RefreshGranularSection()
     UpdateContentHeight()
 
     if Settings and Settings.RegisterCanvasLayoutSubcategory and AHQuickPost_OptionsCategory then

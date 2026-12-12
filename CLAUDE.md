@@ -1469,6 +1469,126 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     with `Name = function() ... end` later (no `local` on the later line),
     or simply moving the closure's definition to after its target already
     exists.
+- **v2.37 (continued): three bugs found in-game right after the flagging
+  redesign shipped, all in the Flagged for Auction window.**
+  - **Overflowing help text**: a permanent wrapped paragraph below the Post
+    Selected button didn't fit inside the window's backdrop and rendered
+    past its bottom edge with no background, floating directly over the 3D
+    world. Replaced with a small "(?)" button near the title bar with a
+    hover-only `GameTooltip`, the same pattern used ever since for new
+    help text in this version (see `Shared.AddHelpIcon` below) - this is
+    the one existing block that got converted, not just new ones.
+  - **Wrong initial selection**: opening the window could highlight a row
+    other than the first one, because `selectedBag`/`selectedSlot`/
+    `selectedIndex` are plain file-level locals that persist for the
+    whole login session, not reset when the window hides. A stack
+    selected during an EARLIER Auction House visit this session could
+    still be present (just unposted) and still match tier 1 of
+    `ReselectAfter`'s reselect logic on a later visit, landing on
+    whatever list position it happens to have this time. Fixed by
+    resetting all three to `nil` right before every fresh `window:Show()`
+    + `RefreshFlaggedWindow()` call (`OnAuctionHouseShown` and the manual
+    `AHQuickPost_ToggleFlaggedWindow`), so tiers 1-2 always miss and it
+    falls through to "first row" on open, same as a genuinely first-ever
+    open always did.
+  - **Post-then-fail race**: posting a selected item immediately rescanned
+    bags afterward, but the server hadn't actually removed the item from
+    its bag slot by the time that scan ran, so the just-posted stack kept
+    reappearing (and re-getting selected). A second Post Selected click
+    on it then failed with "item is no longer in that bag slot" - a real
+    second failure, not a UI glitch, confirmed by the chat log showing
+    "Posted X... Auction created... Failed to post X: item is no longer
+    in that bag slot" back to back. Considered optimistically removing
+    the entry from `currentStacks` in-memory instead of waiting, but
+    `ComputeQuantity` can cap a post below the stack's full count
+    (Auctionator's per-item-class default quantity setting), so a
+    successful post doesn't always empty the slot - only a real rescan
+    knows whether the stack is gone or just smaller. Fixed instead by
+    deferring that rescan with `C_Timer.After(0.3, ...)` (long enough for
+    the bag update to land) and disabling the Post button meanwhile so
+    the race isn't re-openable by a quick second click. `RefreshFlaggedWindow`
+    was split into `RebuildRows` (pure UI, no bag scan) and `ReselectAfter`
+    (the 3-tier reselect logic) specifically so a future optimistic-update
+    path could reuse them without a rescan, even though this fix ended up
+    not needing that split itself.
+- **v2.38: settings simplification pass - consolidated Mail/Auction
+  Flagging keybinds into one section, a recipient suggestion dropdown
+  with MRU history and known account alts, and new reusable
+  `AHQuickShared` helpers for both, done as a less text-heavy pattern
+  going forward (not a retrofit of every existing panel).**
+  - **Why this mattered**: the user couldn't find the Auction-only
+    keybind at all (it lived in AH QuickPost's own panel while Mail-only
+    and the combined key lived in AH QuickMail's), and separately asked
+    for the Options panels generally to feel less like a wall of text.
+  - **`Shared.BuildKeyCaptureRow(panel, anchorTo, labelText, bindingName)`**
+    (`AHQuickShared.lua`) factors out the capture-frame/OnKeyDown/
+    OnMouseDown/Clear-button pattern that every key row in this addon had
+    been hand-copying - label, button, Clear, and a `Refresh()` that
+    re-reads the live bound key. Used for all three Mail/Auction flagging
+    rows (combined, Mail-only, Auction-only), now all built in AH
+    QuickPost's top-level panel's new "Mail/Auction Flagging" section
+    instead of split between two panels. AH QuickMail's own panel lost
+    that whole block (and its now-dead `CaptureKeyLabel` helper) in favor
+    of a one-line pointer to where it moved. Existing key rows elsewhere
+    (Vendor, Suggest, Post's own primary/secondary post-key rows) were
+    deliberately NOT retrofitted to this helper - only new rows use it.
+  - **`Shared.AddHelpIcon(panel, anchorTo, text)`**: a small "(?)" button
+    with a hover-only tooltip, no permanent text line - unlike the
+    existing `AddHelpText` (still used elsewhere, not being removed),
+    which was fine for a panel with one or two options but became the
+    "wall of text" complaint once panels grew to a dozen-plus rows. New
+    sections in this version use the icon; old `AddHelpText` call sites
+    are left alone rather than touching every anchor chain in four files
+    for a cosmetic-only change.
+  - **Granular section show/hide moved with the keybind rows** - same
+    `flagKeySectionEnd` invisible-anchor-frame technique AH QuickMail's
+    panel used to use (a 1x1 frame repositioned to sit after whichever
+    row is currently last-visible, with the separator permanently
+    anchored to IT instead of to any specific row), just relocated to AH
+    QuickPost's panel alongside the rows themselves.
+  - **Recipient suggestion dropdown** (AH QuickMail's panel, the
+    recipient box): `Shared.RecordTextHistory(historyKey, value)` /
+    `Shared.GetTextHistory(historyKey)` - an account-wide (not
+    per-profile - useful regardless of which profile is active), MRU,
+    de-duplicated, capped-at-12 history keyed by an arbitrary string (only
+    `"mailRecipient"` exists so far). Recorded on deliberate commits
+    (`OnEnterPressed`/`OnEditFocusLost`), deliberately NOT on every
+    keystroke (`OnTextChanged`), so partial in-progress typing never
+    pollutes the list.
+  - **"Include character alts by default"**: there's no Blizzard API to
+    enumerate every character on an account - `Shared.
+    GetKnownAccountCharacterNames()` instead reuses the EXISTING
+    per-character profile-assignment registry this addon already
+    maintains (`db.charProfile`, keyed `"Name-Realm"`, populated every
+    time any character on the account logs in with this addon installed)
+    as the closest available approximation. This means a character that
+    has never logged in with the addon present won't appear - an
+    inherent ceiling, not a bug, and worth remembering if a listed alt
+    set looks incomplete.
+  - **`Shared.BuildSuggestionDropdown(parent, anchorTo, getSuggestions,
+    onSelect)`**: a small "v" toggle button beside the EditBox opening a
+    floating button-list frame (`TOOLTIP` strata, own backdrop) built
+    from whatever `getSuggestions()` returns at open time (so it reflects
+    live history, not a snapshot from panel-build time) - deliberately
+    NOT `UIDropDownMenuTemplate`, which is sized/fonted for a wide
+    standalone dropdown rather than a compact popup beside an existing
+    narrow field.
+  - **Flagged for Auction window row tooltips now show pricing**: hovering
+    a row appends "Suggested post price" (and "Total if posted" for a
+    stack bigger than 1) to the same `GameTooltip:SetBagItem` hover
+    already used for the post-hovered-key passthrough, reusing the EXACT
+    `ComputePrice`/`ComputeQuantity` calls `PostSingleEntry` itself posts
+    with - never out of sync with what pressing Post would actually do.
+    Deposit cost is shown too, but ONLY when `C_AuctionHouse.
+    CalculateItemDeposit`/`CalculateCommodityDeposit` are available
+    (NewAH clients) - these are safe, non-destructive queries. The old
+    (pre-retail) posting API has no equivalent: the deposit is only known
+    once the item is actually staged in the sell slot, and this project
+    deliberately didn't implement the classic deposit formula from memory
+    to approximate it, since a private server could easily have retuned
+    those rates - a wrong number would be worse than no number. On an
+    old-API client (this project's actual primary target, "Forever",
+    interface 16001), expect the price lines but no deposit line.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

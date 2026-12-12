@@ -318,6 +318,29 @@ function Shared.AddHelpText(panel, anchorTo, text, hoverOwner)
     return help
 end
 
+-- A small "(?)" icon beside a label/control, hover-only tooltip, no
+-- always-visible text line - unlike AddHelpText above, which was the
+-- right call when this addon had one or two options per panel, but at
+-- panel-fuls of options turned into the "wall of text" the settings
+-- redesign (v2.37) specifically asked to cut down on. New rows should
+-- reach for this one; existing AddHelpText rows aren't being retrofitted
+-- wholesale, just as new sections get built with this instead.
+function Shared.AddHelpIcon(panel, anchorTo, text)
+    local icon = CreateFrame("Button", nil, panel)
+    icon:SetSize(16, 16)
+    icon:SetPoint("LEFT", anchorTo, "RIGHT", 6, 0)
+    local iconText = icon:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    iconText:SetAllPoints()
+    iconText:SetText("|cffffd200(?)|r")
+    icon:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(text, nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    icon:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return icon
+end
+
 -- Thin horizontal rule used to visually separate panel sections - cheaper
 -- and cleaner than more whitespace alone at telling "settings group"
 -- apart from "settings group" at a glance.
@@ -693,6 +716,126 @@ function Shared.SetGranularMailAuction(value)
     value = value and true or false
     AHQuickProfilesDB.granularMailAuction = value
     for _, fn in ipairs(granularListeners) do pcall(fn, value) end
+end
+
+-- ---------------------------------------------------------------------------
+-- Account-wide MRU text history for a free-text field (currently just AH
+-- QuickMail's recipient box) - newest first, de-duplicated, capped. Account-
+-- wide rather than per-profile since "people I've mailed before" is useful
+-- regardless of which profile is active.
+-- ---------------------------------------------------------------------------
+local MAX_TEXT_HISTORY = 12
+
+function Shared.RecordTextHistory(historyKey, value)
+    if not value or value == "" then return end
+    db.textHistory = db.textHistory or {}
+    local list = db.textHistory[historyKey]
+    if not list then
+        list = {}
+        db.textHistory[historyKey] = list
+    end
+    for i = #list, 1, -1 do
+        if list[i] == value then table.remove(list, i) end
+    end
+    table.insert(list, 1, value)
+    while #list > MAX_TEXT_HISTORY do table.remove(list) end
+end
+
+function Shared.GetTextHistory(historyKey)
+    db.textHistory = db.textHistory or {}
+    return db.textHistory[historyKey] or {}
+end
+
+-- Every character name this account has ever logged in with this addon
+-- installed, derived from the existing per-character profile-assignment
+-- registry (db.charProfile, keyed "Name-Realm") - there's no Blizzard API
+-- for "list every character on this account", so this is the closest
+-- available approximation, and only ever as complete as which characters
+-- have actually logged in with the addon present.
+function Shared.GetKnownAccountCharacterNames()
+    local seen, names = {}, {}
+    for charKey in pairs(db.charProfile or {}) do
+        local name = charKey:match("^(.-)%-")
+        if name and name ~= "" and not seen[name] then
+            seen[name] = true
+            table.insert(names, name)
+        end
+    end
+    table.sort(names)
+    return names
+end
+
+-- ---------------------------------------------------------------------------
+-- A small suggestion dropdown beside a text EditBox - history entries (via
+-- RecordTextHistory above) plus any extra static suggestions (e.g. known
+-- account character names), clicking one calls onSelect(value). A plain
+-- floating button list, not UIDropDownMenuTemplate - that widget is sized
+-- and fonted for a wide standalone dropdown, not a compact suggestion
+-- popup beside an existing narrow EditBox.
+-- ---------------------------------------------------------------------------
+function Shared.BuildSuggestionDropdown(parent, anchorTo, getSuggestions, onSelect)
+    local toggleButton = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    toggleButton:SetSize(24, 24)
+    toggleButton:SetPoint("LEFT", anchorTo, "RIGHT", 4, 0)
+    toggleButton:SetText("v")
+
+    local listFrame = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    listFrame:SetPoint("TOPLEFT", toggleButton, "BOTTOMLEFT", 0, -2)
+    listFrame:SetWidth(180)
+    listFrame:SetFrameStrata("TOOLTIP")
+    listFrame:Hide()
+    if listFrame.SetBackdrop then
+        listFrame:SetBackdrop({
+            bgFile = "Interface/Tooltips/UI-Tooltip-Background",
+            edgeFile = "Interface/Tooltips/UI-Tooltip-Border",
+            edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        listFrame:SetBackdropColor(0, 0, 0, 0.95)
+    end
+
+    local rowPool = {}
+    local ROW_H = 18
+
+    local function Rebuild()
+        local names = getSuggestions()
+        for i, name in ipairs(names) do
+            local row = rowPool[i]
+            if not row then
+                row = CreateFrame("Button", nil, listFrame)
+                row:SetSize(172, ROW_H)
+                row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                row.text:SetAllPoints()
+                row.text:SetJustifyH("LEFT")
+                row:SetScript("OnEnter", function(self) self.text:SetTextColor(1, 0.82, 0) end)
+                row:SetScript("OnLeave", function(self) self.text:SetTextColor(1, 1, 1) end)
+                rowPool[i] = row
+            end
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", 4, -4 - (i - 1) * ROW_H)
+            row.text:SetText(name)
+            row:SetScript("OnClick", function()
+                onSelect(name)
+                listFrame:Hide()
+            end)
+            row:Show()
+        end
+        for i = #names + 1, #rowPool do
+            rowPool[i]:Hide()
+        end
+        listFrame:SetHeight(8 + math.max(1, #names) * ROW_H)
+    end
+
+    toggleButton:SetScript("OnClick", function()
+        if listFrame:IsShown() then
+            listFrame:Hide()
+        else
+            Rebuild()
+            listFrame:Show()
+        end
+    end)
+
+    return toggleButton, listFrame
 end
 
 -- ---------------------------------------------------------------------------

@@ -891,6 +891,31 @@ local function SelectIndex(index)
     end
 end
 
+-- Best-effort deposit preview for a row's hover tooltip - only on clients
+-- exposing C_AuctionHouse's query functions (NewAH), which can be asked
+-- the deposit cost for an unstaged item with no side effects. The old
+-- (pre-retail) posting API has no equivalent non-destructive query - it
+-- only knows the deposit once the item is actually staged in the sell
+-- slot - and this addon's own classic deposit formula would be a guess
+-- a private server could easily have retuned, so this returns nil there
+-- rather than risk showing a confidently wrong number.
+local function ComputeDepositPreview(entry, quantity)
+    if not (NewAH and C_AuctionHouse) then return nil end
+    local loc = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
+    if not loc or not loc:IsValid() then return nil end
+    local duration = ResolveDuration(entry.link)
+    local okStatus, status = pcall(C_AuctionHouse.GetItemCommodityStatus, loc)
+    if not okStatus then return nil end
+    if status == Enum.ItemCommodityStatus.Commodity and C_AuctionHouse.CalculateCommodityDeposit then
+        local ok, deposit = pcall(C_AuctionHouse.CalculateCommodityDeposit, entry.itemID, duration, quantity)
+        if ok and type(deposit) == "number" then return deposit end
+    elseif C_AuctionHouse.CalculateItemDeposit then
+        local ok, deposit = pcall(C_AuctionHouse.CalculateItemDeposit, loc, duration, quantity)
+        if ok and type(deposit) == "number" then return deposit end
+    end
+    return nil
+end
+
 local function GetRow(i)
     local row = rowPool[i]
     if row then return row end
@@ -930,6 +955,24 @@ local function GetRow(i)
         if self.bag and self.slot then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetBagItem(self.bag, self.slot)
+            -- Pricing preview, appended to the same tooltip - reuses the
+            -- exact ComputePrice/ComputeQuantity logic PostSingleEntry
+            -- itself posts with, so this is never out of sync with what
+            -- pressing Post would actually do.
+            local entry = { bag = self.bag, slot = self.slot, itemID = self.itemID, link = self.link, count = self.count }
+            local unitPrice, source = ComputePrice(self.link, self.itemID)
+            if unitPrice then
+                local qty = ComputeQuantity(entry)
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(("Suggested post price: %s each (%s)"):format(FormatMoney(unitPrice), source), 0.3, 0.9, 1)
+                if qty > 1 then
+                    GameTooltip:AddLine(("Total if posted: %s (x%d)"):format(FormatMoney(unitPrice * qty), qty), 0.3, 0.9, 1)
+                end
+                local deposit = ComputeDepositPreview(entry, qty)
+                if deposit then
+                    GameTooltip:AddLine(("Deposit cost: %s"):format(FormatMoney(deposit)), 1, 0.6, 0.3)
+                end
+            end
             GameTooltip:Show()
         end
     end)
@@ -951,6 +994,9 @@ local function RebuildRows()
         row.index = i
         row.bag = entry.bag
         row.slot = entry.slot
+        row.itemID = entry.itemID
+        row.link = entry.link
+        row.count = entry.count
         row.icon:SetTexture(select(10, GetItemInfo(entry.link)) or 134400)
         row.text:SetText(entry.link)
         row.countText:SetText(entry.count and entry.count > 1 and ("x" .. entry.count) or "")
@@ -1413,7 +1459,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Hover an item at the Auction House and press a key below to post it immediately. Prices come from Auctionator/Auctioneer if installed, or from AH QuickPost's own live Auction House scan otherwise. Flag items anywhere with the Auction flag key below, then post them all from the Flagged for Auction window that opens automatically with the Auction House.")
+    subtitle:SetText("Hover an item at the Auction House and press a key below to post it immediately. Prices come from Auctionator/Auctioneer if installed, or from AH QuickPost's own live Auction House scan otherwise. Flag items anywhere with the Mail/Auction Flagging key below, then post them all from the Flagged for Auction window that opens automatically with the Auction House.")
 
     -- Profiles: shared dropdown/buttons, same profile selectable from AH
     -- QuickMail's and AH QuickVendor's panels too - see AHQuickShared.lua.
@@ -1530,90 +1576,79 @@ local function BuildOptionsPanel()
 
     local undercutSep = AddSeparator(panel, undercutHelp)
 
-    -- Flagged for Auction: flag key, auto-show toggle, manual show button,
-    -- and the flagged-items list itself (same shared component AH
-    -- QuickMail's/QuickVendor's own panels use).
-    local flagKeyNote = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    flagKeyNote:SetPoint("TOPLEFT", undercutSep, "BOTTOMLEFT", 0, -16)
-    flagKeyNote:SetWidth(520)
-    flagKeyNote:SetJustifyH("LEFT")
-    flagKeyNote:SetText("By default, flag items for this window using AH QuickMail's combined Mail/Auction key (HOME) - see its Options panel. The key below is an additional, granular Auction-ONLY flag (off/unbound by default); enable \"Granular Mail/Auction Keybinds\" in AH QuickMail's panel to use it.")
+    -- Mail/Auction Flagging: every flagging keybind lives in ONE place now
+    -- (not split between this panel and AH QuickMail's) - the default
+    -- combined key, a granular toggle, and the two more specific keys it
+    -- reveals. Rows built with the shared key-capture-row helper
+    -- (AHQuickShared.BuildKeyCaptureRow) instead of each hand-rolling its
+    -- own capture-frame/Apply/Clear boilerplate a 3rd/4th time.
+    -- Fixed, not dynamic: the flagged-items list below lives in its own
+    -- fixed-height nested scroll box regardless, so this only ever needs
+    -- to be tall enough for the granular keybind rows when they're shown.
+    local PANEL_CONTENT_HEIGHT = 1320
 
-    local flagKeyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    flagKeyLabel:SetPoint("TOPLEFT", flagKeyNote, "BOTTOMLEFT", 0, -10)
-    flagKeyLabel:SetText("Auction-only flag key (granular):")
+    local flagSectionLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    flagSectionLabel:SetPoint("TOPLEFT", undercutSep, "BOTTOMLEFT", 0, -16)
+    flagSectionLabel:SetText("Mail/Auction Flagging")
 
-    local flagKeyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    flagKeyButton:SetSize(160, 24)
-    flagKeyButton:SetPoint("LEFT", flagKeyLabel, "RIGHT", 12, 0)
-    flagKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKPOST_TOGGLEFLAG")))
+    local combinedKeyLabel, combinedKeyButton, _, RefreshCombinedKey =
+        AHQuickShared.BuildKeyCaptureRow(panel, flagSectionLabel, "Mail/Auction flag key (default):", "AHQUICKMAIL_TOGGLEFLAG")
+    AHQuickShared.AddHelpIcon(panel, combinedKeyLabel,
+        "Works anywhere. Flags the item for BOTH mailing (AH QuickMail's Fill Mail) AND this window - the key most people want.")
 
-    local flagCaptureFrame = CreateFrame("Frame", nil, panel)
-    flagCaptureFrame:Hide()
-    flagCaptureFrame:EnableKeyboard(true)
-    flagCaptureFrame:EnableMouse(true)
-    flagCaptureFrame:SetPropagateKeyboardInput(false)
+    local granularButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    granularButton:SetSize(220, 24)
+    granularButton:SetPoint("TOPLEFT", combinedKeyLabel, "BOTTOMLEFT", 0, -16)
+    local granularHelpIcon = AHQuickShared.AddHelpIcon(panel, granularButton,
+        "When on, reveals separate Mail-only and Auction-only keys below, for finer control than the single combined key above.")
 
-    local function StopFlagCapture()
-        flagCaptureFrame:Hide()
-        flagKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKPOST_TOGGLEFLAG")))
+    local mailOnlyKeyLabel, mailOnlyKeyButton, mailOnlyKeyClear, RefreshMailOnlyKey =
+        AHQuickShared.BuildKeyCaptureRow(panel, granularButton, "Mail-only flag key (granular):", "AHQUICKMAIL_TOGGLEFLAG_MAILONLY")
+    local mailOnlyHelpIcon = AHQuickShared.AddHelpIcon(panel, mailOnlyKeyLabel,
+        "Flags for mailing only - won't appear in this window.")
+
+    local auctionOnlyKeyLabel, auctionOnlyKeyButton, auctionOnlyKeyClear, RefreshAuctionOnlyKey =
+        AHQuickShared.BuildKeyCaptureRow(panel, mailOnlyKeyLabel, "Auction-only flag key (granular):", "AHQUICKPOST_TOGGLEFLAG")
+    local auctionOnlyHelpIcon = AHQuickShared.AddHelpIcon(panel, auctionOnlyKeyLabel,
+        "Flags for this window only - won't show up for AH QuickMail's Fill Mail.")
+
+    -- Invisible anchor, repositioned (not the granular rows themselves) so
+    -- flagKeySep always ends up right after whichever row is currently
+    -- last-visible - same technique as AH QuickMail's panel used to use
+    -- for this before the section moved here.
+    local flagKeySectionEnd = CreateFrame("Frame", nil, panel)
+    flagKeySectionEnd:SetSize(1, 1)
+    local flagKeySep = AddSeparator(panel, flagKeySectionEnd, 0)
+
+    local function RefreshFlagKeySection()
+        local on = AHQuickShared.IsGranularMailAuction()
+        RefreshCombinedKey()
+        mailOnlyKeyLabel:SetShown(on)
+        mailOnlyKeyButton:SetShown(on)
+        mailOnlyKeyClear:SetShown(on)
+        mailOnlyHelpIcon:SetShown(on)
+        auctionOnlyKeyLabel:SetShown(on)
+        auctionOnlyKeyButton:SetShown(on)
+        auctionOnlyKeyClear:SetShown(on)
+        auctionOnlyHelpIcon:SetShown(on)
+        if on then
+            RefreshMailOnlyKey()
+            RefreshAuctionOnlyKey()
+        end
+        granularButton:SetText(on and "Granular Keybinds: ON" or "Granular Keybinds: OFF")
+        flagKeySectionEnd:ClearAllPoints()
+        if on then
+            flagKeySectionEnd:SetPoint("TOPLEFT", auctionOnlyKeyButton, "BOTTOMLEFT", 0, 0)
+        else
+            flagKeySectionEnd:SetPoint("TOPLEFT", granularButton, "BOTTOMLEFT", 0, 0)
+        end
+        SetContentHeight(PANEL_CONTENT_HEIGHT)
     end
 
-    local function ApplyFlagKey(key)
-        local existing = GetBindingKey("AHQUICKPOST_TOGGLEFLAG")
-        if existing then
-            SetBinding(existing, nil)
-        end
-        SetBinding(key, "AHQUICKPOST_TOGGLEFLAG")
-        SaveBindings(GetCurrentBindingSet())
-        StopFlagCapture()
-    end
-
-    flagKeyButton:SetScript("OnClick", function()
-        flagKeyButton:SetText("Press a key...")
-        flagCaptureFrame:Show()
+    granularButton:SetScript("OnClick", function()
+        AHQuickShared.SetGranularMailAuction(not AHQuickShared.IsGranularMailAuction())
+        RefreshFlagKeySection()
     end)
-    flagCaptureFrame:SetScript("OnKeyDown", function(self, key)
-        if key == "ESCAPE" then
-            StopFlagCapture()
-            return
-        end
-        if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL"
-            or key == "LALT" or key == "RALT" or key == "UNKNOWN" then
-            return
-        end
-        local prefix = ""
-        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
-        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
-        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
-        ApplyFlagKey(prefix .. key)
-    end)
-    flagCaptureFrame:SetScript("OnMouseDown", function(self, button)
-        local prefix = ""
-        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
-        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
-        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
-        ApplyFlagKey(prefix .. button)
-    end)
-
-    local flagClearButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    flagClearButton:SetSize(70, 24)
-    flagClearButton:SetPoint("LEFT", flagKeyButton, "RIGHT", 8, 0)
-    flagClearButton:SetText("Clear")
-    flagClearButton:SetScript("OnClick", function()
-        local existing = GetBindingKey("AHQUICKPOST_TOGGLEFLAG")
-        if existing then
-            SetBinding(existing, nil)
-            SaveBindings(GetCurrentBindingSet())
-        end
-        StopFlagCapture()
-    end)
-
-    local flagKeyHelp = AddHelpText(panel, flagKeyLabel,
-        "Works anywhere, not just at the Auction House. Either key - this one or AH QuickMail's combined key - adds the item to the Flagged for Auction window below.",
-        flagKeyButton)
-
-    local flagKeySep = AddSeparator(panel, flagKeyHelp)
 
     local autoShowButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     autoShowButton:SetSize(300, 24)
@@ -1726,7 +1761,7 @@ local function BuildOptionsPanel()
         RefreshDurationButtons()
         RefreshBoE()
         RefreshReagent()
-        flagKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKPOST_TOGGLEFLAG")))
+        RefreshFlagKeySection()
         RefreshAutoShowButton()
         flaggedLabel:SetText(("Items in the Flagged for Auction window (this profile): %d"):format(CountFlagged()))
         RefreshFlaggedList()
@@ -1734,11 +1769,8 @@ local function BuildOptionsPanel()
     outerPanel:SetScript("OnShow", RefreshAll)
     RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile
 
-    -- The flagged-items list below lives in its own fixed-height nested
-    -- scroll box (see AHQuickShared.BuildFlaggedItemsSection), so this
-    -- still doesn't need to grow with the flagged count - bumped up again
-    -- to fit the new granular-keybind explanation line above the key row.
-    SetContentHeight(1260)
+    RefreshFlagKeySection()
+    SetContentHeight(PANEL_CONTENT_HEIGHT)
 
     if Settings and Settings.RegisterCanvasLayoutCategory then
         local category = Settings.RegisterCanvasLayoutCategory(outerPanel, outerPanel.name)
