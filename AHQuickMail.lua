@@ -53,6 +53,21 @@ local function EnsureProfile(name)
         p.flagged = AHQuickMailCharDB.flagged
     end
     p.flaggedCombined = p.flaggedCombined or {}
+    -- One-time migration (v2.37): before this version, "mail" was the only
+    -- flag category this module's own key wrote to - there was no
+    -- Mail-only/combined distinction yet, so whatever was flagged here
+    -- meant what "mailauction" (the new combined category) means now. Move
+    -- it over once per profile, so items already flagged before this
+    -- update don't silently stop showing in AH QuickPost's Flagged for
+    -- Auction window just because the category they live in was redefined
+    -- out from under them.
+    if not p.migratedCombinedFlagV237 then
+        p.migratedCombinedFlagV237 = true
+        for itemID in pairs(p.flagged) do
+            p.flaggedCombined[itemID] = true
+            p.flagged[itemID] = nil
+        end
+    end
     return p
 end
 
