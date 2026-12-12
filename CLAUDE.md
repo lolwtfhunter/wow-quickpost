@@ -1238,6 +1238,14 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
      current bottom edge, still a single `:Show()` per call, nothing
      deferred to a later frame - the merge is purely about not drawing a
      SECOND independent box, not a new rendering technique.
+- **v2.34: "Flagged for Mail" didn't say what the mail was FOR.** The user
+  asked for it to read more clearly as part of the auction workflow (ship
+  to an alt who posts it), not just "it's getting mailed somewhere".
+  Changed the one tooltip-box label in `AHQuickMail.lua`'s `OnTooltipItem`
+  from `"Flagged for Mail"` to `"Flagged for Mail (Auction/Alt)"` - the
+  chat-print messages elsewhere in that file already spell out the full
+  context ("open a mailbox and use Fill Mail to attach it"), so only this
+  one terse label needed it.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

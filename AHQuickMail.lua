@@ -256,7 +256,7 @@ local function OnTooltipItem(tooltip)
     if not link then return end
     local itemID = GetItemIDFromLink(link)
     if IsFlagged(itemID) then
-        AHQuickShared.AddBoxedTooltipLine(tooltip, "mail", "Interface\\Icons\\INV_Letter_15", "Flagged for Mail")
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "mail", "Interface\\Icons\\INV_Letter_15", "Flagged for Mail (Auction/Alt)")
     end
 end
 
