@@ -1280,6 +1280,104 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     else merged in) is blue too now, as a direct consequence of
     `RenderBoxedTooltipLine` fixing the border to whichever entry opened
     the box.
+- **v2.36: a new "Flagged for Auction" feature in AH QuickPost itself -
+  flag items anywhere, then post them all from a streamlined window that
+  opens automatically with the Auction House.** Up to this point AH
+  QuickPost had no flagging system at all (pure hover-and-press-a-key,
+  immediate posting); AH QuickMail and AH QuickVendor each had their own.
+  This adds a third flag category, `"auction"`, registered with
+  `AHQuickShared.RegisterFlagCategory` exactly like the other two - the
+  existing generic mutual-exclusion loop in `Shared.SetItemFlag` (loops
+  `pairs(flagCategories)`) already generalized to three categories with no
+  change needed there. Built entirely inside `AHQuickPost.lua` rather than
+  a new file, since every posting primitive it needs (`PostSingleEntry`,
+  `IsAHOpen`, `StartLiveScan`, `NewAH`, the bag-scanning helpers) already
+  lives there as file-local - a separate file would have needed all of
+  that re-exposed through `AHQuickShared` for no real benefit.
+  - **Storage**: `p.flagged` (itemIDs) and `p.autoShowFlaggedWindow`
+    (default `true`, per the user's explicit ask) added to
+    `AHQuickPostDB`'s per-profile table in `EnsureProfile`, same convention
+    as every other field there (`p.x = p.x or default`, never a bare
+    assignment).
+  - **Flagging**: a new keybind, default PAGEUP (`AHQUICKPOST_TOGGLEFLAG`,
+    `AHQuickPost_ToggleFlagHoveredKey` in `Bindings.xml`) - DELETE/HOME/
+    INSERT/END were already taken by Vendor/Mail/Suggest/Post respectively.
+    Same bag-icon-overlay (a 4th corner/color: blue, top-left) and boxed
+    tooltip line ("Flagged for Auction House") pattern as the other two
+    categories, so all three (four, counting AH QuickSuggest's suggestion)
+    merge into one tooltip box per AHQuickShared.lua's v2.33 system.
+  - **Grey-auto-vendor interaction**: AH QuickVendor's `IsFlagged` (the
+    v2.32 grey-quality auto-rule) already deferred to an explicit mail flag
+    so a mailed grey item never also auto-vendors; it now ALSO defers to
+    `AHQuickShared.IsItemFlagged("auction", itemID)` for the same reason -
+    an item the user flagged for the Auction House must never get silently
+    auto-vendored instead just because it happens to be grey quality. Both
+    the read path (`IsFlagged`) and the toggle-key's own grey-exclusion
+    branch condition in `AHQuickVendor.lua` needed this added - easy to
+    miss the second one, since the toggle key's branch condition is
+    separate logic from the display/sell path, not derived from it.
+  - **The Flagged for Auction window** (`CreateFlaggedWindow` et al.): a
+    bespoke frame, not `AHQuickShared.BuildFlaggedItemsSection` (that
+    component manages a static itemID set with Add/Remove rows - this
+    needs live, selectable bag STACKS with a Post action, a different
+    shape entirely). One row per flagged itemID's bag stack
+    (`FindFlaggedStacks`, copied from AH QuickVendor's own function of the
+    same name/shape - itemID-based flagging, but posting always acts on
+    one specific bag/slot/`ItemLocation`, same as `PostSingleEntry` already
+    requires) rather than one row per itemID, so a split stack shows
+    accurately as multiple rows. Opens on `AUCTION_HOUSE_SHOW`/closes on
+    `AUCTION_HOUSE_CLOSED` (with an `AuctionFrame` OnShow/OnHide fallback
+    for old clients, same dual-path pattern as this file's own `IsAHOpen`),
+    gated on `db.autoShowFlaggedWindow`; `AHQuickPost_ToggleFlaggedWindow`
+    (bound to `/qp window`) brings it up manually.
+  - **Selection and auto-advance**: `selectedIndex` plus `selectedBag`/
+    `selectedSlot` (the physical slot, not just an index) are tracked
+    across refreshes. `RefreshFlaggedWindow` rescans bags on every call
+    (after every post, and after any flag change) and re-picks the
+    selection in this order: (1) the same bag/slot if it's still flagged
+    and present - a partial post left some of that stack behind, so stay
+    on it; (2) whatever's now at the same list INDEX - the posted stack is
+    gone and WoW doesn't shuffle bag contents to fill the gap, so
+    `FindFlaggedStacks`'s result array simply compacts, meaning the old
+    index now holds what WAS the next item, which is exactly the
+    auto-advance the user asked for; (3) the first row, if the old index
+    is now out of bounds (wraps back to the top after the last item in the
+    list gets posted, rather than leaving nothing selected - the user can
+    just keep clicking Post until the list is empty); (4) nothing, if the
+    list is empty. First-row selection on open falls out of this same
+    logic for free (no previous selection, so case 2 fails, case 3 picks
+    row 1).
+  - **The same post-hovered keybind works on a row in this window**,
+    satisfying that part of the ask with zero new hotkey code: each row's
+    `OnEnter` calls `GameTooltip:SetBagItem(bag, slot)` for that row's
+    exact stack - the real `GameTooltip`, not a lookalike - so
+    `AHQuickPost_PostHoveredKey` (unchanged) reads it back via
+    `GameTooltip:GetItem()` exactly as if the player were hovering that
+    same stack in their actual bags.
+  - **No further automation than one click per item is possible** -
+    confirmed there's no bulk/queued posting API; `C_AuctionHouse.
+    PostItem`/`PostCommodity` is already one call per unique stack, and a
+    single call already posts that stack's FULL available quantity in one
+    go (capped only by `GetAvailablePostCount`), which is about as
+    "chunked" as the API allows. The Post button's auto-advance is the
+    practical ceiling for streamlining this without attempting actual
+    automation, which this project treats as out of scope regardless.
+  - **Gotcha fixed during implementation**: `CreateFrame("Button", ...)`
+    with no template does NOT register for clicks by default (unlike
+    `UIPanelButtonTemplate`, which does) - without an explicit
+    `row:RegisterForClicks("LeftButtonUp", "RightButtonUp")`, clicking a
+    row would have silently done nothing.
+  - Options panel: a key-capture row for the new flag key (same capture-
+    frame pattern as the existing primary/secondary post-key rows, just a
+    single slot), an Auto-Show toggle button, a manual "Show Flagged
+    Window Now" button, and the flagged-items management list itself
+    (`AHQuickShared.BuildFlaggedItemsSection`, same shared component AH
+    QuickMail's/QuickVendor's panels use, for viewing/adding/removing flags
+    independent of what's currently in bags). `SetContentHeight` bumped
+    900 -> 1200 for the new static controls (the list itself is a fixed-
+    height nested scroll box, so it doesn't need the height to track the
+    flagged count). New slash commands: `/qp window`, `/qp autowindow
+    on|off`, `/qp flagged`, `/qp clearflags`.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

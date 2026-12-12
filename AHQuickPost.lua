@@ -39,6 +39,8 @@ local function EnsureProfile(name)
     -- for Bind on Equip gear/weapons and crafting reagents, respectively.
     -- Left nil (unset) by default, meaning "use p.duration" - see
     -- ResolveDuration below.
+    p.flagged = p.flagged or {} -- itemIDs flagged to post to the Auction House - see the Flagged for Auction window below
+    p.autoShowFlaggedWindow = (p.autoShowFlaggedWindow == nil) and true or p.autoShowFlaggedWindow -- show that window automatically whenever the Auction House opens
     return p
 end
 
@@ -651,6 +653,7 @@ end
 -- ---------------------------------------------------------------------------
 BINDING_HEADER_AHQUICKPOST = "AH QuickPost"
 BINDING_NAME_AHQUICKPOST_POST = "Post Hovered Item"
+BINDING_NAME_AHQUICKPOST_TOGGLEFLAG = "Toggle Auction Flag on Hovered Item"
 
 -- Auto-assign a default key the first time this addon ever runs, so it works
 -- immediately without a trip to Key Bindings.
@@ -664,7 +667,473 @@ bindLoader:SetScript("OnEvent", function()
         SaveBindings(GetCurrentBindingSet())
         print(PREFIX .. "Keybind set: hover an item at the Auction House and press END to post it. Change it anytime under Key Bindings > AH QuickPost, or this addon's Options panel.")
     end
+    if not GetBindingKey("AHQUICKPOST_TOGGLEFLAG") then
+        SetBinding("PAGEUP", "AHQUICKPOST_TOGGLEFLAG")
+        SaveBindings(GetCurrentBindingSet())
+        print(PREFIX .. "Keybind set: hover any item and press PAGEUP to flag/unflag it for the Auction House. Change it anytime under Key Bindings > AH QuickPost.")
+    end
 end)
+
+-- ---------------------------------------------------------------------------
+-- Flagged for Auction: flag items anywhere (itemID-based, same reasoning as
+-- AH QuickMail/QuickVendor - survives inventory shuffling, persists across
+-- sessions), then post them all from one streamlined window that opens
+-- automatically with the Auction House. Shares the mutual-exclusion system
+-- in AHQuickShared.lua with AH QuickMail's "mail" and AH QuickVendor's
+-- "vendor" categories, so an item is never flagged in more than one of the
+-- three at once.
+-- ---------------------------------------------------------------------------
+local function IsFlagged(itemID)
+    return itemID and db.flagged[itemID] and true or false
+end
+
+local function CountFlagged()
+    local n = 0
+    for _ in pairs(db.flagged) do n = n + 1 end
+    return n
+end
+
+-- Best-effort visual overlay on default container item buttons, same
+-- pattern as AH QuickMail's gold dot (bottom-right) and AH QuickVendor's
+-- red dot (bottom-left) - a third color in the one remaining corner so all
+-- three can coexist visibly on the same item slot if something ever makes
+-- that ambiguous.
+local overlays = setmetatable({}, { __mode = "k" })
+
+local function GetOverlay(button)
+    local tex = overlays[button]
+    if not tex then
+        tex = button:CreateTexture(nil, "OVERLAY")
+        tex:SetColorTexture(0.3, 0.8, 1, 1) -- small blue dot, top-left
+        tex:SetSize(7, 7)
+        tex:SetPoint("TOPLEFT", button, "TOPLEFT", 2, -2)
+        overlays[button] = tex
+    end
+    return tex
+end
+
+local function UpdateButtonOverlay(button)
+    if not (button and button.GetParent) then return end
+    local ok, bag = pcall(function() return button:GetParent() and button:GetParent():GetID() end)
+    local slot = button:GetID()
+    if not (ok and bag and slot) then return end
+    local itemID = GetSlotInfo(bag, slot)
+    local tex = GetOverlay(button)
+    if IsFlagged(itemID) then
+        tex:Show()
+    else
+        tex:Hide()
+    end
+end
+
+if ContainerFrameItemButton_OnUpdate then
+    hooksecurefunc("ContainerFrameItemButton_OnUpdate", UpdateButtonOverlay)
+end
+if ContainerFrameItemButtonMixin and ContainerFrameItemButtonMixin.Update then
+    pcall(hooksecurefunc, ContainerFrameItemButtonMixin, "Update", UpdateButtonOverlay)
+end
+
+local function ForceContainerRefresh()
+    if not ContainerFrame_Update then return end
+    for i = 1, 13 do
+        local frame = _G["ContainerFrame" .. i]
+        if frame and frame:IsShown() then
+            pcall(ContainerFrame_Update, frame)
+        end
+    end
+end
+
+local RefreshFlaggedWindow -- assigned by the window section below; called whenever a flag changes so the list stays live
+
+AHQuickShared.RegisterFlagCategory("auction", function() return db.flagged end, function(itemID, isFlaggedNow)
+    ForceContainerRefresh()
+    if RefreshFlaggedWindow then RefreshFlaggedWindow() end
+    if RefreshPanel then RefreshPanel() end
+end)
+
+-- Tooltip annotation - same boxed-line system AH QuickMail's "Flagged for
+-- Mail" and AH QuickVendor's "Flagged for Vendor" use, so all three read as
+-- one consistent family (and merge into one box with AH QuickSuggest's own
+-- line when applicable - see AHQuickShared.lua).
+local function OnFlaggedTooltipItem(tooltip)
+    local _, link = tooltip:GetItem()
+    if not link then return end
+    local itemID = GetItemIDFromLink(link)
+    if IsFlagged(itemID) then
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Flagged for Auction House")
+    end
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip)
+        if tooltip == GameTooltip then OnFlaggedTooltipItem(tooltip) end
+    end)
+elseif GameTooltip.HasScript and GameTooltip:HasScript("OnTooltipSetItem") then
+    GameTooltip:HookScript("OnTooltipSetItem", OnFlaggedTooltipItem)
+end
+
+-- ---------------------------------------------------------------------------
+-- Toggle flag keybind (default PAGEUP - works anywhere, not just at the
+-- Auction House, since flagging usually happens while out looting/crafting).
+-- ---------------------------------------------------------------------------
+function AHQuickPost_ToggleFlagHoveredKey()
+    if not (GameTooltip and GameTooltip:IsShown()) then
+        print(WARN .. "Hover an item first, then press this key.")
+        return
+    end
+    local _, link = GameTooltip:GetItem()
+    if not link then
+        print(WARN .. "No item under your cursor.")
+        return
+    end
+    local itemID = GetItemIDFromLink(link)
+    if not itemID then
+        print(ERR .. "Couldn't identify that item.")
+        return
+    end
+
+    if IsFlagged(itemID) then
+        AHQuickShared.SetItemFlag("auction", itemID, false)
+        print(PREFIX .. ("Unflagged %s."):format(link))
+    else
+        AHQuickShared.SetItemFlag("auction", itemID, true)
+        print(PREFIX .. ("Flagged %s for the Auction House - open the Auction House to post it from the Flagged for Auction window, or hover it and press your post key."):format(link))
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- The Flagged for Auction window: every flagged item currently sitting in
+-- your bags, one row per stack (mirrors AH QuickVendor's own FindFlaggedStacks
+-- - itemID-based flagging, but posting itself always acts on one specific
+-- bag/slot, same as PostSingleEntry already requires), with the first row
+-- auto-selected and a Post button that posts the selection and advances to
+-- the next row - streamlined one-key-per-item posting instead of hovering
+-- and re-pressing the post key for each one by hand. Opens automatically
+-- with the Auction House (toggle in Options), closes with it.
+-- ---------------------------------------------------------------------------
+local function FindFlaggedStacks()
+    local stacks = {}
+    for _, bag in ipairs(GetBagIndices()) do
+        local numSlots = GetNumSlots(bag)
+        if numSlots then
+            for slot = 1, numSlots do
+                local itemID, count, link = GetSlotInfo(bag, slot)
+                if IsFlagged(itemID) then
+                    table.insert(stacks, { bag = bag, slot = slot, itemID = itemID, count = count, link = link })
+                end
+            end
+        end
+    end
+    return stacks
+end
+
+local flaggedWindow
+local currentStacks = {}
+local selectedIndex
+local selectedBag, selectedSlot -- the physical slot last selected, used to re-find the same stack across a refresh (see RefreshFlaggedWindow)
+
+local function GetSelectedEntry()
+    return selectedIndex and currentStacks[selectedIndex]
+end
+
+local rowPool = {}
+local ROW_HEIGHT = 36
+local LIST_WIDTH = 230
+
+local function SelectIndex(index)
+    selectedIndex = index
+    local entry = GetSelectedEntry()
+    selectedBag = entry and entry.bag
+    selectedSlot = entry and entry.slot
+    for i, row in ipairs(rowPool) do
+        if row:IsShown() then
+            if i == index then
+                row.highlight:Show()
+            else
+                row.highlight:Hide()
+            end
+        end
+    end
+    if flaggedWindow then
+        if entry then
+            flaggedWindow.selectedText:SetText(("Selected: %s x%d"):format(entry.link, entry.count or 1))
+            flaggedWindow.postButton:Enable()
+        else
+            flaggedWindow.selectedText:SetText("Selected: (none)")
+            flaggedWindow.postButton:Disable()
+        end
+    end
+end
+
+local function GetRow(i)
+    local row = rowPool[i]
+    if row then return row end
+
+    row = CreateFrame("Button", nil, flaggedWindow.listContent)
+    row:SetSize(LIST_WIDTH, ROW_HEIGHT)
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp") -- not from a template, so clicks aren't registered by default
+
+    row.highlight = row:CreateTexture(nil, "BACKGROUND")
+    row.highlight:SetAllPoints()
+    row.highlight:SetColorTexture(0.3, 0.8, 1, 0.25)
+    row.highlight:Hide()
+
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(28, 28)
+    row.icon:SetPoint("LEFT", 2, 0)
+
+    row.text = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.text:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 6, -2)
+    row.text:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+    row.text:SetJustifyH("LEFT")
+    row.text:SetWordWrap(false)
+
+    row.countText = row:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    row.countText:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 6, 2)
+    row.countText:SetJustifyH("LEFT")
+
+    row:SetScript("OnClick", function(self)
+        if self.index then SelectIndex(self.index) end
+    end)
+    row:SetScript("OnEnter", function(self)
+        -- Sets the real GameTooltip from this exact bag/slot - not just a
+        -- preview, but the genuine hook the existing post-hovered keybind
+        -- already reads (GameTooltip:GetItem()). This is what lets that
+        -- same keybind post straight from a row in this window, with no
+        -- separate code path of its own.
+        if self.bag and self.slot then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetBagItem(self.bag, self.slot)
+            GameTooltip:Show()
+        end
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    rowPool[i] = row
+    return row
+end
+
+RefreshFlaggedWindow = function()
+    if not flaggedWindow then return end
+
+    currentStacks = FindFlaggedStacks()
+
+    local prevBag, prevSlot, prevIndex = selectedBag, selectedSlot, selectedIndex
+
+    local prevAnchor = flaggedWindow.listAnchor
+    for i, entry in ipairs(currentStacks) do
+        local row = GetRow(i)
+        row.index = i
+        row.bag = entry.bag
+        row.slot = entry.slot
+        row.icon:SetTexture(select(10, GetItemInfo(entry.link)) or 134400)
+        row.text:SetText(entry.link)
+        row.countText:SetText(entry.count and entry.count > 1 and ("x" .. entry.count) or "")
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", prevAnchor, "BOTTOMLEFT", 0, i == 1 and 0 or -2)
+        row:Show()
+        prevAnchor = row
+    end
+    for i = #currentStacks + 1, #rowPool do
+        rowPool[i]:Hide()
+    end
+    flaggedWindow.listContent:SetHeight(math.max(1, #currentStacks * (ROW_HEIGHT + 2)))
+
+    flaggedWindow.countText:SetText(("%d item(s) flagged for Auction"):format(CountFlagged()))
+
+    -- Re-pick the selection: same physical stack if it's still here
+    -- (partial post - some of the stack remains), otherwise whatever's now
+    -- at the same list position (the posted stack is gone, so this is
+    -- effectively "the next item"), otherwise the first row, otherwise
+    -- nothing. This is what makes posting the selected item automatically
+    -- advance to the next one.
+    local newIndex
+    if prevBag then
+        for i, s in ipairs(currentStacks) do
+            if s.bag == prevBag and s.slot == prevSlot then
+                newIndex = i
+                break
+            end
+        end
+    end
+    if not newIndex and prevIndex and currentStacks[prevIndex] then
+        newIndex = prevIndex
+    end
+    if not newIndex and #currentStacks > 0 then
+        newIndex = 1
+    end
+    SelectIndex(newIndex)
+end
+
+local function PostSelectedEntry()
+    if InCombatLockdown() then
+        print(ERR .. "Can't post while in combat.")
+        return
+    end
+    if not IsAHOpen() then
+        print(ERR .. "Open the Auction House first.")
+        return
+    end
+    local entry = GetSelectedEntry()
+    if not entry then
+        print(WARN .. "No flagged item selected.")
+        return
+    end
+
+    local ok, err, detail, skipReason = PostSingleEntry(entry)
+    if skipReason then
+        if NewAH then
+            StartLiveScan(entry.itemID)
+            print(WARN .. ("No price data yet for %s - checking the Auction House now, press Post again in a couple of seconds."):format(entry.link))
+        else
+            print(WARN .. ("Couldn't post %s - %s."):format(entry.link, skipReason))
+        end
+    elseif ok then
+        print(PREFIX .. ("Posted %s %s."):format(entry.link, detail))
+    else
+        print(ERR .. ("Failed to post %s: %s"):format(entry.link, tostring(err)))
+    end
+
+    RefreshFlaggedWindow()
+end
+
+local function CreateFlaggedWindow()
+    if flaggedWindow then return flaggedWindow end
+    if not (AuctionHouseFrame or AuctionFrame) then return nil end
+    local anchorFrame = AuctionHouseFrame or AuctionFrame
+
+    local window = CreateFrame("Frame", "AHQuickPostFlaggedWindow", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    window:SetSize(260, 360)
+    window:SetPoint("TOPLEFT", anchorFrame, "TOPRIGHT", 4, 0)
+    window:SetMovable(true)
+    window:EnableMouse(true)
+    window:RegisterForDrag("LeftButton")
+    window:SetScript("OnDragStart", window.StartMoving)
+    window:SetScript("OnDragStop", window.StopMovingOrSizing)
+    if window.SetBackdrop then
+        window:SetBackdrop({
+            bgFile = "Interface/Tooltips/UI-Tooltip-Background",
+            edgeFile = "Interface/Tooltips/UI-Tooltip-Border",
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        window:SetBackdropColor(0, 0, 0, 0.85)
+    end
+
+    local title = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 14, -12)
+    title:SetText("Flagged for Auction")
+
+    local closeButton = CreateFrame("Button", nil, window, "UIPanelCloseButton")
+    closeButton:SetPoint("TOPRIGHT", -2, -2)
+    closeButton:SetScript("OnClick", function() window:Hide() end)
+
+    local countText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    countText:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+    countText:SetText("0 item(s) flagged for Auction")
+    window.countText = countText
+
+    local listFrame = CreateFrame("Frame", nil, window, "BackdropTemplate")
+    listFrame:SetPoint("TOPLEFT", countText, "BOTTOMLEFT", -2, -8)
+    listFrame:SetSize(LIST_WIDTH + 36, 230)
+    listFrame:SetBackdrop({
+        bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    listFrame:SetBackdropColor(0, 0, 0, 0.35)
+    listFrame:SetBackdropBorderColor(0.5, 0.5, 0.5, 1)
+
+    local listScroll = CreateFrame("ScrollFrame", nil, listFrame, "UIPanelScrollFrameTemplate")
+    listScroll:SetPoint("TOPLEFT", listFrame, "TOPLEFT", 6, -6)
+    listScroll:SetPoint("BOTTOMRIGHT", listFrame, "BOTTOMRIGHT", -28, 6)
+
+    local listContent = CreateFrame("Frame", nil, listScroll)
+    listContent:SetSize(LIST_WIDTH, 1)
+    listScroll:SetScrollChild(listContent)
+    window.listContent = listContent
+
+    local listAnchor = CreateFrame("Frame", nil, listContent)
+    listAnchor:SetSize(1, 1)
+    listAnchor:SetPoint("TOPLEFT", listContent, "TOPLEFT", 0, 0)
+    window.listAnchor = listAnchor
+
+    local selectedText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    selectedText:SetPoint("TOPLEFT", listFrame, "BOTTOMLEFT", 2, -10)
+    selectedText:SetPoint("RIGHT", window, "RIGHT", -14, 0)
+    selectedText:SetJustifyH("LEFT")
+    selectedText:SetWordWrap(true)
+    selectedText:SetText("Selected: (none)")
+    window.selectedText = selectedText
+
+    local postButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+    postButton:SetSize(232, 26)
+    postButton:SetPoint("TOPLEFT", selectedText, "BOTTOMLEFT", 0, -34)
+    postButton:SetText("Post Selected")
+    postButton:SetScript("OnClick", PostSelectedEntry)
+    window.postButton = postButton
+
+    local help = window:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    help:SetPoint("TOPLEFT", postButton, "BOTTOMLEFT", 0, -8)
+    help:SetPoint("RIGHT", window, "RIGHT", -14, 0)
+    help:SetJustifyH("LEFT")
+    help:SetWordWrap(true)
+    help:SetText("Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. Posting advances the selection to the next flagged item automatically.")
+
+    flaggedWindow = window
+    return window
+end
+
+local function OnAuctionHouseShown()
+    if not db.autoShowFlaggedWindow then return end
+    local window = CreateFlaggedWindow()
+    if window then
+        window:Show()
+        RefreshFlaggedWindow()
+    end
+end
+
+local function OnAuctionHouseClosed()
+    if flaggedWindow then flaggedWindow:Hide() end
+end
+
+local ahWindowWatcher = CreateFrame("Frame")
+ahWindowWatcher:RegisterEvent("AUCTION_HOUSE_SHOW")
+ahWindowWatcher:RegisterEvent("AUCTION_HOUSE_CLOSED")
+ahWindowWatcher:SetScript("OnEvent", function(self, event)
+    if event == "AUCTION_HOUSE_SHOW" then
+        OnAuctionHouseShown()
+    elseif event == "AUCTION_HOUSE_CLOSED" then
+        OnAuctionHouseClosed()
+    end
+end)
+-- Old-client fallback, same dual-path pattern as IsAHOpen() above.
+if AuctionFrame then
+    AuctionFrame:HookScript("OnShow", OnAuctionHouseShown)
+    AuctionFrame:HookScript("OnHide", OnAuctionHouseClosed)
+end
+
+-- Manual show/hide, for when auto-show is off (or just to bring a hidden
+-- window back) - only meaningful while the Auction House is actually open,
+-- same as the posting itself.
+function AHQuickPost_ToggleFlaggedWindow()
+    if not IsAHOpen() then
+        print(ERR .. "Open the Auction House first.")
+        return
+    end
+    local window = CreateFlaggedWindow()
+    if not window then
+        print(ERR .. "Couldn't create the Flagged for Auction window on this client.")
+        return
+    end
+    if window:IsShown() then
+        window:Hide()
+    else
+        window:Show()
+        RefreshFlaggedWindow()
+    end
+end
 
 -- ---------------------------------------------------------------------------
 -- Options panel
@@ -856,7 +1325,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Hover an item at the Auction House and press a key below to post it immediately. Prices come from Auctionator/Auctioneer if installed, or from AH QuickPost's own live Auction House scan otherwise.")
+    subtitle:SetText("Hover an item at the Auction House and press a key below to post it immediately. Prices come from Auctionator/Auctioneer if installed, or from AH QuickPost's own live Auction House scan otherwise. Flag items anywhere with the Auction flag key below, then post them all from the Flagged for Auction window that opens automatically with the Auction House.")
 
     -- Profiles: shared dropdown/buttons, same profile selectable from AH
     -- QuickMail's and AH QuickVendor's panels too - see AHQuickShared.lua.
@@ -973,6 +1442,159 @@ local function BuildOptionsPanel()
 
     local undercutSep = AddSeparator(panel, undercutHelp)
 
+    -- Flagged for Auction: flag key, auto-show toggle, manual show button,
+    -- and the flagged-items list itself (same shared component AH
+    -- QuickMail's/QuickVendor's own panels use).
+    local flagKeyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    flagKeyLabel:SetPoint("TOPLEFT", undercutSep, "BOTTOMLEFT", 0, -16)
+    flagKeyLabel:SetText("Auction flag key:")
+
+    local flagKeyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    flagKeyButton:SetSize(160, 24)
+    flagKeyButton:SetPoint("LEFT", flagKeyLabel, "RIGHT", 12, 0)
+    flagKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKPOST_TOGGLEFLAG")))
+
+    local flagCaptureFrame = CreateFrame("Frame", nil, panel)
+    flagCaptureFrame:Hide()
+    flagCaptureFrame:EnableKeyboard(true)
+    flagCaptureFrame:EnableMouse(true)
+    flagCaptureFrame:SetPropagateKeyboardInput(false)
+
+    local function StopFlagCapture()
+        flagCaptureFrame:Hide()
+        flagKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKPOST_TOGGLEFLAG")))
+    end
+
+    local function ApplyFlagKey(key)
+        local existing = GetBindingKey("AHQUICKPOST_TOGGLEFLAG")
+        if existing then
+            SetBinding(existing, nil)
+        end
+        SetBinding(key, "AHQUICKPOST_TOGGLEFLAG")
+        SaveBindings(GetCurrentBindingSet())
+        StopFlagCapture()
+    end
+
+    flagKeyButton:SetScript("OnClick", function()
+        flagKeyButton:SetText("Press a key...")
+        flagCaptureFrame:Show()
+    end)
+    flagCaptureFrame:SetScript("OnKeyDown", function(self, key)
+        if key == "ESCAPE" then
+            StopFlagCapture()
+            return
+        end
+        if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL"
+            or key == "LALT" or key == "RALT" or key == "UNKNOWN" then
+            return
+        end
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyFlagKey(prefix .. key)
+    end)
+    flagCaptureFrame:SetScript("OnMouseDown", function(self, button)
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyFlagKey(prefix .. button)
+    end)
+
+    local flagClearButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    flagClearButton:SetSize(70, 24)
+    flagClearButton:SetPoint("LEFT", flagKeyButton, "RIGHT", 8, 0)
+    flagClearButton:SetText("Clear")
+    flagClearButton:SetScript("OnClick", function()
+        local existing = GetBindingKey("AHQUICKPOST_TOGGLEFLAG")
+        if existing then
+            SetBinding(existing, nil)
+            SaveBindings(GetCurrentBindingSet())
+        end
+        StopFlagCapture()
+    end)
+
+    local flagKeyHelp = AddHelpText(panel, flagKeyLabel,
+        "Works anywhere, not just at the Auction House - flag items as you loot/craft them, then post them all from the Flagged for Auction window below.",
+        flagKeyButton)
+
+    local flagKeySep = AddSeparator(panel, flagKeyHelp)
+
+    local autoShowButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    autoShowButton:SetSize(300, 24)
+    autoShowButton:SetPoint("TOPLEFT", flagKeySep, "BOTTOMLEFT", 0, -16)
+    local function RefreshAutoShowButton()
+        autoShowButton:SetText(db.autoShowFlaggedWindow and "Auto-Show Flagged Window: ON" or "Auto-Show Flagged Window: OFF")
+    end
+    autoShowButton:SetScript("OnClick", function()
+        db.autoShowFlaggedWindow = not db.autoShowFlaggedWindow
+        RefreshAutoShowButton()
+    end)
+    local autoShowHelp = AddHelpText(panel, autoShowButton,
+        "When on, the Flagged for Auction window opens automatically every time you open the Auction House. When off, use the button below (or /qp window) to bring it up.",
+        autoShowButton)
+
+    local showNowButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    showNowButton:SetSize(220, 24)
+    showNowButton:SetPoint("TOPLEFT", autoShowHelp, "BOTTOMLEFT", 0, -12)
+    showNowButton:SetText("Show Flagged Window Now")
+    showNowButton:SetScript("OnClick", function()
+        AHQuickPost_ToggleFlaggedWindow()
+    end)
+    local showNowHelp = AddHelpText(panel, showNowButton,
+        "Only works while the Auction House is open - same as pressing the Post button on a row in that window.",
+        showNowButton)
+
+    local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    flaggedLabel:SetPoint("TOPLEFT", showNowHelp, "BOTTOMLEFT", 0, -16)
+    flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+
+    local clearAllFlagsButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clearAllFlagsButton:SetSize(120, 24)
+    clearAllFlagsButton:SetPoint("LEFT", flaggedLabel, "RIGHT", 12, 0)
+    clearAllFlagsButton:SetText("Clear All Flags")
+
+    local RefreshFlaggedList -- assigned just below; referenced by the confirm dialog
+
+    StaticPopupDialogs["AHQUICKPOST_CLEAR_FLAGS"] = {
+        text = "Clear all %d flagged auction item(s) for profile '%s'? This affects every character on that profile.",
+        button1 = "Clear",
+        button2 = "Cancel",
+        OnAccept = function()
+            wipe(db.flagged)
+            ForceContainerRefresh()
+            if RefreshFlaggedWindow then RefreshFlaggedWindow() end
+            flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+            if RefreshFlaggedList then RefreshFlaggedList() end
+            print(PREFIX .. "Cleared all Auction flags for this profile.")
+        end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    clearAllFlagsButton:SetScript("OnClick", function()
+        StaticPopup_Show("AHQUICKPOST_CLEAR_FLAGS", CountFlagged(), AHQuickShared.GetActiveProfileName())
+    end)
+
+    local flaggedHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    flaggedHelp:SetPoint("TOPLEFT", flaggedLabel, "BOTTOMLEFT", 0, -10)
+    flaggedHelp:SetWidth(520)
+    flaggedHelp:SetJustifyH("LEFT")
+    flaggedHelp:SetText("Flags belong to this profile, not any one character - every character on it shares the exact same flagged list, which persists across sessions and reloads/updates until you (or Clear All Flags) remove something.")
+
+    local flaggedListBottom
+    flaggedListBottom, RefreshFlaggedList = AHQuickShared.BuildFlaggedItemsSection(panel, flaggedHelp, {
+        displayName = "AH QuickPost",
+        getFlagged = function() return db.flagged end,
+        setFlag = function(itemID, value) AHQuickShared.SetItemFlag("auction", itemID, value) end,
+        afterChange = function()
+            ForceContainerRefresh()
+            if RefreshFlaggedWindow then RefreshFlaggedWindow() end
+            flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+        end,
+    })
+
+    local flaggedSep = AddSeparator(panel, flaggedListBottom)
+
     -- Save Settings: every setting above already saves the instant you set
     -- it (click, Enter, tabbing away, or now just typing) - this button is
     -- mostly a visible confirmation that it's all saved to this
@@ -1010,13 +1632,19 @@ local function BuildOptionsPanel()
         RefreshDurationButtons()
         RefreshBoE()
         RefreshReagent()
+        flagKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKPOST_TOGGLEFLAG")))
+        RefreshAutoShowButton()
+        flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+        RefreshFlaggedList()
     end
     outerPanel:SetScript("OnShow", RefreshAll)
     RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile
 
-    -- No dynamic content here (no flagged-items list in this panel) - a
-    -- generous static height is enough; see CreateScrollableContent.
-    SetContentHeight(900)
+    -- The flagged-items list below lives in its own fixed-height nested
+    -- scroll box (see AHQuickShared.BuildFlaggedItemsSection), so this
+    -- still doesn't need to grow with the flagged count - just bumped up
+    -- from 900 to fit the new Flagged for Auction controls above it.
+    SetContentHeight(1200)
 
     if Settings and Settings.RegisterCanvasLayoutCategory then
         local category = Settings.RegisterCanvasLayoutCategory(outerPanel, outerPanel.name)
@@ -1091,6 +1719,33 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
             print(ERR .. "Usage: /qp undercut <copper>")
         end
 
+    elseif cmd == "window" then
+        AHQuickPost_ToggleFlaggedWindow()
+
+    elseif cmd == "autowindow" then
+        if rest == "on" then
+            db.autoShowFlaggedWindow = true
+            print(PREFIX .. "Auto-show Flagged for Auction window: ON.")
+        elseif rest == "off" then
+            db.autoShowFlaggedWindow = false
+            print(PREFIX .. "Auto-show Flagged for Auction window: OFF.")
+        else
+            print(ERR .. "Usage: /qp autowindow on|off")
+        end
+
+    elseif cmd == "clearflags" then
+        wipe(db.flagged)
+        ForceContainerRefresh()
+        if RefreshFlaggedWindow then RefreshFlaggedWindow() end
+        if RefreshPanel then RefreshPanel() end
+        print(PREFIX .. "Cleared all Auction flags for profile '" .. AHQuickShared.GetActiveProfileName() .. "'.")
+
+    elseif cmd == "flagged" then
+        print(PREFIX .. CountFlagged() .. " item(s) flagged for Auction (profile '" .. AHQuickShared.GetActiveProfileName() .. "').")
+        for itemID in pairs(db.flagged) do
+            print(PREFIX .. "  flagged itemID: " .. tostring(itemID))
+        end
+
     elseif cmd == "profile" then
         local sub, subrest = rest:match("^(%S*)%s*(.-)$")
         sub = (sub or ""):lower()
@@ -1140,8 +1795,9 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
         AHQuickPost_OpenOptions()
 
     else
-        print(PREFIX .. "Commands: /qp post | duration <1-3> | durationboe <1-3|default> | durationreagent <1-3|default> | undercut <copper> | profile [...] | options")
+        print(PREFIX .. "Commands: /qp post | duration <1-3> | durationboe <1-3|default> | durationreagent <1-3|default> | undercut <copper> | window | autowindow on|off | flagged | clearflags | profile [...] | options")
         print(PREFIX .. "Hover an item at the Auction House and press your keybind (default END) to post it.")
+        print(PREFIX .. "Hover any item anywhere and press your flag keybind (default PAGEUP) to flag/unflag it for the Auction House - post them all from the Flagged for Auction window.")
         print(PREFIX .. "/qp profile lets you create/switch/delete profiles and assign one to any character, even ones not logged in.")
     end
 end
