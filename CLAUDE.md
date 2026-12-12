@@ -1090,6 +1090,38 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     any earlier backlog is already accounted for in `heightBefore`, and the
     delta to `heightAfter` only ever reflects our own 3 lines, regardless
     of what any other postcall did or didn't flush on its own.
+- **v2.30: the user reported v2.29 still had a slight residual flicker.**
+  v2.29's fix was logically correct but added a *second* `tooltip:Show()`
+  call per render (one to flush backlog before measuring, one afterward to
+  finalize fonts) - a plausible contributor on its own, if whatever tooltip
+  skin/addon is in use re-triggers so much as a subtle fade/flash on every
+  `:Show()` call, since that's now happening twice as often per rebuild as
+  it needs to. Replaced the whole before/after delta technique with one
+  that only ever needs a single `:Show()` call and has no backlog
+  dependency to begin with: at the moment of that one `:Show()`, our own
+  lines are always the last thing in the tooltip (nothing later in the
+  postcall chain has run yet, regardless of whether we're guaranteed to
+  stay last overall) - so the tooltip's *own* current bottom edge already
+  is the bottom of our content. Height is computed as
+  `headerFS:GetTop() - (tooltip:GetTop() - tooltip:GetHeight())` - "how far
+  down from our own first line's top is the tooltip's current bottom edge"
+  - rather than any before/after reading, so there's nothing for an
+  unflushed earlier backlog to corrupt, and only the one `:Show()` call
+  this function needed anyway.
+- **v2.30 also changed the Auction House vs. Vendor decision itself** (the
+  user asked for this explicitly, alongside the flicker report): previously
+  a non-soulbound item always got the Auction House suggestion regardless
+  of price, with the vendor-vs-auction diff shown only for information.
+  `AHQuickSuggest.lua`'s `EvaluateSuggestion(link, itemID, vendorPrice)`
+  (replacing the old `BuildPriceDiff`) now decides which suggestion to show
+  too: Auction House is only suggested when its price beats the vendor
+  price by more than `AH_MIN_DEPOSIT` (100 copper, a flat 1-silver floor
+  for the minimum unavoidable posting cost) - a tie, or any edge too thin
+  to clear that floor, favors the vendor instead, since vendoring is
+  instant and free. `diff.isGood` (the green/red coloring on the value row)
+  now reflects this same fee-aware comparison rather than the diff's raw
+  sign, so the coloring always agrees with whichever suggestion is actually
+  shown.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

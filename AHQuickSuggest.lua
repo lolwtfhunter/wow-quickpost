@@ -419,23 +419,42 @@ local function FormatMoneyAbs(copper)
     return table.concat(parts, " ")
 end
 
--- Per-unit Auction House price (whichever of Auctionator/Auctioneer/this
--- addon's own live scan AH QuickPost already has data for - see
+-- The Auction House takes a minimum deposit even to list a single
+-- low-value stack - a flat 1 silver floor below which auctioning
+-- something away can't actually beat vendoring it, no matter what the
+-- raw AH price says, since vendoring is instant and free. Used both to
+-- decide which suggestion to show (a tie, or anything the deposit would
+-- eat into, favors the vendor - the user asked for both of these
+-- explicitly) and to color the diff row consistently with that same
+-- decision.
+local AH_MIN_DEPOSIT = 100 -- 1 silver, in copper
+
+-- Resolves, for a non-soulbound item, whether Auction House genuinely
+-- beats the vendor once that minimum deposit is accounted for, and
+-- builds the "vs. Vendor:" diff row to go with whichever suggestion ends
+-- up shown. Per-unit AH price is whichever of Auctionator/Auctioneer/this
+-- addon's own live scan AH QuickPost already has data for (see
 -- AHQuickPost.lua's GetScannedPrice, exposed read-only as
--- AHQuickShared.GetMarketPrice) minus the vendor sell price, so the
--- Auction House suggestion can show whether - and by how much - it's
--- actually worth more there. Soulbound items never call this: there's no
--- Auction House alternative to compare against for those.
-local function BuildPriceDiff(link, itemID, vendorPrice)
-    if not (AHQuickShared.GetMarketPrice and vendorPrice and vendorPrice > 0) then return nil end
+-- AHQuickShared.GetMarketPrice).
+--
+-- Returns (preferVendor, diff). `diff` is nil when there's no AH price
+-- data to compare against at all - the vendor suggestion (if any) then
+-- just falls back to its own plain value row, same as a soulbound item.
+-- `preferVendor` is false whenever there's no AH data to judge by - with
+-- nothing to compare, there's nothing to actually prefer the vendor FOR,
+-- so this keeps the old price-blind "always suggest Auction House"
+-- fallback for that case.
+local function EvaluateSuggestion(link, itemID, vendorPrice)
+    if not AHQuickShared.GetMarketPrice then return false, nil end
     local ahPrice = AHQuickShared.GetMarketPrice(link, itemID)
-    if not ahPrice or ahPrice <= 0 then return nil end
-    local diff = ahPrice - vendorPrice
-    local sign = diff >= 0 and "+" or "-"
-    return {
+    if not ahPrice or ahPrice <= 0 then return false, nil end
+    local aheadOfVendor = ahPrice - vendorPrice
+    local auctionWins = aheadOfVendor > AH_MIN_DEPOSIT
+    local sign = aheadOfVendor >= 0 and "+" or "-"
+    return not auctionWins, {
         label = "vs. Vendor:",
-        text = sign .. FormatMoneyAbs(math.abs(diff)),
-        isGood = diff >= 0,
+        text = sign .. FormatMoneyAbs(math.abs(aheadOfVendor)),
+        isGood = auctionWins,
     }
 end
 
@@ -449,8 +468,14 @@ local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPr
             { label = "Vendor Price:", text = FormatMoneyAbs(sellPrice) } or nil
         AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Misc_Coin_02",
             ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""), value)
+        return
+    end
+
+    local preferVendor, diff = EvaluateSuggestion(link, itemID, sellPrice)
+    if preferVendor then
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Misc_Coin_02",
+            ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""), diff)
     else
-        local diff = BuildPriceDiff(link, itemID, sellPrice)
         AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Suggestion: Auction House", diff)
     end
 end

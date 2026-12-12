@@ -727,22 +727,6 @@ local BRAND_R, BRAND_G, BRAND_B = 0.2, 1.0, 0.6
 -- textures, since that's the native way to get a right-aligned value next
 -- to a left-aligned label in a GameTooltip.
 local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
-    -- Forced BEFORE measuring heightBefore, not just after our own lines -
-    -- GameTooltip only recomputes its real pixel height on a `:Show()`
-    -- call, not on every `AddLine`, so if an earlier postcall (running
-    -- before ours in the TooltipDataProcessor chain, now that rendering is
-    -- synchronous again - see the note by AddBoxedTooltipLine below) added
-    -- lines without itself forcing a layout, that backlog sits unmeasured
-    -- until something calls :Show(). If we were the first to do so, our
-    -- own :Show() below would retroactively flush THEIR backlog into the
-    -- same height jump as ours, inflating `height` further down by more
-    -- than just our 3 lines - reported by the user as the box border
-    -- stretching down over unrelated native tooltip lines (and, since how
-    -- much backlog exists varies rebuild to rebuild, as a size that
-    -- wobbles - the "slight flicker" reported alongside it).
-    tooltip:Show()
-    local heightBefore = tooltip:GetHeight() or 0
-
     tooltip:AddLine(" ")
     local headerIdx = tooltip:NumLines() + 1
     tooltip:AddLine(BRAND_HEADER, BRAND_R, BRAND_G, BRAND_B)
@@ -791,19 +775,21 @@ local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
         -- to fit a right-aligned value) suggestion boxes, rather than some
         -- boxes hugging their own short content and others spanning wide.
         local width = (tooltip:GetWidth() or 200) - 16
-        -- Measured as how much the tooltip's own total height grew from
-        -- adding just these 2-3 lines, rather than
-        -- `headerFS:GetTop() - bottomFS:GetBottom()` - that measurement
-        -- undercounted the box height whenever a diff row was present
-        -- (reported by the user with screenshots showing the border
-        -- ending right after the action line, with the diff row rendering
-        -- below/outside it) - `AddDoubleLine` rows don't reliably report
-        -- the same bottom-edge coordinate via their own FontString that a
-        -- plain `AddLine` row does, but the tooltip's overall `GetHeight()`
-        -- always reflects real, final layout regardless of which API added
-        -- which row.
-        local heightAfter = tooltip:GetHeight() or heightBefore
-        local height = math.max(heightAfter - heightBefore, 10) + 6
+        -- Measured as "how far down from our own first line's top is the
+        -- tooltip's OWN current bottom edge", not a before/after delta
+        -- around the `tooltip:Show()` above (tried in v2.29, reverted in
+        -- v2.30 - see CLAUDE.md). At the moment of that `:Show()` call,
+        -- our own lines are always the last thing in the tooltip (nothing
+        -- later in the postcall chain has run yet, whether or not we're
+        -- guaranteed to end up last overall) - so the tooltip's current
+        -- bottom edge already IS the bottom of our own content, with no
+        -- dependency on whether some earlier postcall's lines had already
+        -- been flushed into a measurable height by an earlier `:Show()`
+        -- call or not, and no second `:Show()` call needed to find out.
+        local tooltipTop = tooltip:GetTop() or 0
+        local tooltipHeight = tooltip:GetHeight() or 0
+        local headerTop = headerFS:GetTop() or tooltipTop
+        local height = math.max(headerTop - (tooltipTop - tooltipHeight), 10) + 6
 
         local bg = tooltip.AHQuickBoxBG
         if not bg then
