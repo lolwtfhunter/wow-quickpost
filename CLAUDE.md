@@ -1654,6 +1654,49 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   - Window height bumped 360 -> 510 to fit the new panel (estimated, not
     measured - same caveat as every other fixed `CONTENT_HEIGHT` constant
     in this project; bump further if it ever looks clipped in-game).
+- **v2.40: the price box became a real gold/silver/copper input (icons per
+  denomination, like the bag window's own money display), and the details
+  panel gained a profit/loss line.**
+  - **Gold/silver/copper price input**: the raw-copper `InputBoxTemplate`
+    edit box from v2.39 was replaced with Blizzard's own
+    `MoneyInputFrameTemplate` (`priceInputFrame`, the same widget Trade,
+    Mail's Send Money, and Guild Bank withdraw/deposit all use) - three
+    small edit boxes with gold/silver/copper coin icons, exactly what the
+    user asked for by pointing at the bag window's own money display.
+    Needs an explicit global frame name (`"AHQuickPostFlagPriceInput"`,
+    not anonymous) for its child edit boxes to resolve; read and written
+    through Blizzard's own `MoneyInputFrame_GetCopper`/
+    `MoneyInputFrame_SetCopper` rather than touching the three children
+    directly for value access. Only exception: there's no built-in
+    `:Enable()`/`:Disable()` on the container frame itself (it's a plain
+    `Frame`, not an `EditBox`), so `SetPriceInputEnabled(frame, enabled)`
+    (new) enumerates `frame:GetChildren()` and toggles each real
+    `EditBox` found - this also sidesteps needing to know Blizzard's exact
+    internal child-naming convention at all, since it filters by object
+    type instead of by name. Live-updating the total/profit/deposit lines
+    as the user types needed the same enumeration technique: `OnTextChanged`
+    is an EditBox-only script, so each child edit box gets its own
+    `HookScript("OnTextChanged", ...)` (not something settable on the
+    container).
+  - **Profit/loss line**: a new `profitText` between the total and deposit
+    lines shows BOTH real outcomes of posting, not a single blended
+    number - `"If sold: +Total"` (green) and, only when a deposit is known,
+    `"If unsold: -Deposit"` (red). This is intentional, not a simplification
+    away from a true "profit" figure: the deposit is refunded on a sale and
+    only actually forfeited if the auction expires unsold, so showing just
+    one number would misstate one of the two cases regardless of which
+    number was picked. `UpdateTotalsDisplay(w, entry, unitPrice, qty,
+    duration, source)` (new, factored out of what were two near-duplicate
+    bodies in `RefreshDetailsPanel`/`RefreshDetailsTotals`) computes the
+    total, profit/loss, and deposit lines together from whichever of
+    price/duration/selection just changed - called from both a fresh
+    selection and a live edit, so the three lines can never drift out of
+    sync with each other or with what Post will actually do.
+  - Window widened 260 -> 280 and heightened 510 -> 560 to fit the money
+    input frame and the new profit line (the duration row also moved to
+    its own line below the price row, rather than squeezed onto the same
+    row as the price box, since the money input widget alone is wider
+    than the old raw-copper box was).
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

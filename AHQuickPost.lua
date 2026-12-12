@@ -897,30 +897,72 @@ local function GetSelectedEntry()
     return selectedIndex and currentStacks[selectedIndex]
 end
 
+-- Blizzard's MoneyInputFrameTemplate doesn't expose an :Enable()/:Disable()
+-- of its own (it's a plain container Frame, not an EditBox) - toggling
+-- its actual gold/silver/copper child EditBoxes is what's needed.
+-- Enumerated by GetChildren() rather than by guessing the template's
+-- internal child names, so this doesn't depend on exactly how Blizzard
+-- named them.
+local function SetPriceInputEnabled(frame, enabled)
+    for _, child in ipairs({ frame:GetChildren() }) do
+        if child:GetObjectType() == "EditBox" then
+            if enabled then child:Enable() else child:Disable() end
+        end
+    end
+end
+
+-- Shared by RefreshDetailsPanel and RefreshDetailsTotals - the total/
+-- deposit/profit-loss math only ever depends on these values, no matter
+-- which one just changed (a price edit, a duration click, or a fresh
+-- selection). source is nil when called from a user edit (there's no
+-- "source" for a manually-typed price).
+local function UpdateTotalsDisplay(w, entry, unitPrice, qty, duration, source)
+    local deposit = entry and ComputeDepositPreview(entry, qty, duration) or nil
+    if unitPrice and unitPrice > 0 then
+        local total = unitPrice * qty
+        w.totalText:SetText(("Total: %s (x%d%s)"):format(FormatMoney(total), qty, source and (", " .. source) or ""))
+        -- Both real outcomes of posting, not a single blended "profit" -
+        -- the deposit refunds if it sells and is only actually lost if it
+        -- doesn't, so showing just one number would misstate one of the
+        -- two cases.
+        local profitLine = ("If sold: |cff40ff40+%s|r"):format(FormatMoney(total))
+        if deposit then
+            profitLine = profitLine .. ("   If unsold: |cffff4040-%s|r"):format(FormatMoney(deposit))
+        end
+        w.profitText:SetText(profitLine)
+    else
+        w.totalText:SetText("Enter a price to post with.")
+        w.profitText:SetText("")
+    end
+    w.depositText:SetText(deposit and ("Est. deposit: %s"):format(FormatMoney(deposit)) or "")
+end
+
 -- Populates the details panel below the list (icon/name, editable price,
--- duration, total, deposit) from the entry's own freshly computed
--- suggestion - always called on selection change, so an edit left in
--- these controls for a PREVIOUSLY selected item never leaks onto a newly
--- selected one. PostSelectedEntry reads straight back out of these same
--- controls, so whatever's showing here is exactly what Post will do.
+-- duration, total, deposit, profit/loss) from the entry's own freshly
+-- computed suggestion - always called on selection change, so an edit
+-- left in these controls for a PREVIOUSLY selected item never leaks onto
+-- a newly selected one. PostSelectedEntry reads straight back out of
+-- these same controls, so whatever's showing here is exactly what Post
+-- will do.
 local function RefreshDetailsPanel(entry)
     if not flaggedWindow then return end
     local w = flaggedWindow
     if not entry then
         w.detailsIcon:SetTexture(nil)
         w.detailsName:SetText("(none selected)")
-        w.priceEditBox:SetText("")
-        w.priceEditBox:Disable()
+        MoneyInputFrame_SetCopper(w.priceInputFrame, 0)
+        SetPriceInputEnabled(w.priceInputFrame, false)
         w.durationButton:SetText("-")
         w.durationButton:Disable()
         w.totalText:SetText("")
         w.depositText:SetText("")
+        w.profitText:SetText("")
         w.resetButton:Disable()
         w.currentDurationIndex = nil
         return
     end
 
-    w.priceEditBox:Enable()
+    SetPriceInputEnabled(w.priceInputFrame, true)
     w.durationButton:Enable()
     w.resetButton:Enable()
     w.detailsIcon:SetTexture(select(10, GetItemInfo(entry.link)) or 134400)
@@ -931,37 +973,24 @@ local function RefreshDetailsPanel(entry)
     local duration = ResolveDuration(entry.link)
     w.currentDurationIndex = duration
     w.durationButton:SetText(GetDurationLabels()[duration] or "-")
+    MoneyInputFrame_SetCopper(w.priceInputFrame, unitPrice or 0)
 
-    if unitPrice then
-        w.priceEditBox:SetNumber(unitPrice)
-        w.totalText:SetText(("Total: %s (x%d, %s)"):format(FormatMoney(unitPrice * qty), qty, source))
-    else
-        w.priceEditBox:SetText("")
-        w.totalText:SetText("No price data yet - type a price, or press Post to trigger a live scan.")
-    end
-
-    local deposit = ComputeDepositPreview(entry, qty, duration)
-    w.depositText:SetText(deposit and ("Est. deposit: %s"):format(FormatMoney(deposit)) or "")
+    UpdateTotalsDisplay(w, entry, unitPrice, qty, duration, source)
 end
 
--- Recomputes just the total/deposit lines from whatever's currently in the
--- price box/duration button, without touching either - used whenever the
--- user edits one of them, so their own edit is never overwritten.
+-- Recomputes the total/deposit/profit-loss lines from whatever's
+-- currently in the price box/duration button, without touching either -
+-- used whenever the user edits one of them, so their own edit is never
+-- overwritten.
 local function RefreshDetailsTotals()
     if not flaggedWindow then return end
     local w = flaggedWindow
     local entry = GetSelectedEntry()
     if not entry then return end
-    local unitPrice = w.priceEditBox:GetNumber()
+    local unitPrice = MoneyInputFrame_GetCopper(w.priceInputFrame)
     local qty = ComputeQuantity(entry)
     local duration = w.currentDurationIndex or ResolveDuration(entry.link)
-    if unitPrice and unitPrice > 0 then
-        w.totalText:SetText(("Total: %s (x%d)"):format(FormatMoney(unitPrice * qty), qty))
-    else
-        w.totalText:SetText("Enter a price to post with.")
-    end
-    local deposit = ComputeDepositPreview(entry, qty, duration)
-    w.depositText:SetText(deposit and ("Est. deposit: %s"):format(FormatMoney(deposit)) or "")
+    UpdateTotalsDisplay(w, entry, unitPrice, qty, duration, nil)
 end
 
 local rowPool = {}
@@ -1152,7 +1181,7 @@ local function PostSelectedEntry()
     -- Reads straight back out of the details panel's own price box/
     -- duration button - whatever's showing there (the auto-computed
     -- suggestion, or the user's own edit) is exactly what gets posted.
-    local priceOverride = flaggedWindow and flaggedWindow.priceEditBox:GetNumber()
+    local priceOverride = flaggedWindow and MoneyInputFrame_GetCopper(flaggedWindow.priceInputFrame)
     local durationOverride = flaggedWindow and flaggedWindow.currentDurationIndex
     local ok, err, detail, skipReason = PostSingleEntry(entry, priceOverride, durationOverride)
     if skipReason then
@@ -1197,7 +1226,7 @@ local function CreateFlaggedWindow()
     local anchorFrame = AuctionHouseFrame or AuctionFrame
 
     local window = CreateFrame("Frame", "AHQuickPostFlaggedWindow", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    window:SetSize(260, 510)
+    window:SetSize(280, 560)
     window:SetPoint("TOPLEFT", anchorFrame, "TOPRIGHT", 4, 0)
     window:SetMovable(true)
     window:EnableMouse(true)
@@ -1275,16 +1304,29 @@ local function CreateFlaggedWindow()
     priceLabel:SetPoint("TOPLEFT", detailsIcon, "BOTTOMLEFT", 0, -14)
     priceLabel:SetText("Price each:")
 
-    local priceEditBox = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
-    priceEditBox:SetSize(70, 20)
-    priceEditBox:SetAutoFocus(false)
-    priceEditBox:SetNumeric(true)
-    priceEditBox:SetPoint("LEFT", priceLabel, "RIGHT", 10, 0)
-    window.priceEditBox = priceEditBox
+    -- Blizzard's own gold/silver/copper input widget (the same one Trade,
+    -- Mail's "Send Money", and Guild Bank withdraw/deposit use) - matches
+    -- the user's ask for icons-per-denomination like the bag window's own
+    -- money display, rather than a single raw-copper number box. Needs an
+    -- explicit global name (not anonymous) so its child edit boxes can be
+    -- found; read/written via Blizzard's own MoneyInputFrame_GetCopper/
+    -- SetCopper rather than touching those children directly.
+    local priceInputFrame = CreateFrame("Frame", "AHQuickPostFlagPriceInput", window, "MoneyInputFrameTemplate")
+    priceInputFrame:SetPoint("TOPLEFT", priceLabel, "BOTTOMLEFT", 2, -6)
+    window.priceInputFrame = priceInputFrame
+    for _, child in ipairs({ priceInputFrame:GetChildren() }) do
+        if child:GetObjectType() == "EditBox" then
+            child:HookScript("OnTextChanged", function() RefreshDetailsTotals() end)
+        end
+    end
+
+    local durationLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    durationLabel:SetPoint("TOPLEFT", priceInputFrame, "BOTTOMLEFT", -2, -10)
+    durationLabel:SetText("Duration:")
 
     local durationButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
     durationButton:SetSize(60, 20)
-    durationButton:SetPoint("LEFT", priceEditBox, "RIGHT", 8, 0)
+    durationButton:SetPoint("LEFT", durationLabel, "RIGHT", 10, 0)
     durationButton:SetText("-")
     window.durationButton = durationButton
     durationButton:SetScript("OnEnter", function(self)
@@ -1304,22 +1346,27 @@ local function CreateFlaggedWindow()
     end)
 
     local totalText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    totalText:SetPoint("TOPLEFT", priceLabel, "BOTTOMLEFT", 0, -8)
+    totalText:SetPoint("TOPLEFT", durationLabel, "BOTTOMLEFT", 2, -10)
     totalText:SetPoint("RIGHT", window, "RIGHT", -14, 0)
     totalText:SetJustifyH("LEFT")
     totalText:SetWordWrap(true)
     totalText:SetText("")
     window.totalText = totalText
 
+    local profitText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    profitText:SetPoint("TOPLEFT", totalText, "BOTTOMLEFT", 0, -4)
+    profitText:SetPoint("RIGHT", window, "RIGHT", -14, 0)
+    profitText:SetJustifyH("LEFT")
+    profitText:SetWordWrap(true)
+    profitText:SetText("")
+    window.profitText = profitText
+
     local depositText = window:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    depositText:SetPoint("TOPLEFT", totalText, "BOTTOMLEFT", 0, -4)
+    depositText:SetPoint("TOPLEFT", profitText, "BOTTOMLEFT", 0, -4)
     depositText:SetPoint("RIGHT", window, "RIGHT", -14, 0)
     depositText:SetJustifyH("LEFT")
     depositText:SetText("")
     window.depositText = depositText
-
-    priceEditBox:SetScript("OnTextChanged", function() RefreshDetailsTotals() end)
-    priceEditBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
 
     local resetButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
     resetButton:SetSize(140, 20)
@@ -1338,7 +1385,7 @@ local function CreateFlaggedWindow()
     -- Nothing selected yet at creation time - RefreshDetailsPanel can't be
     -- used here since it checks `flaggedWindow`, which isn't assigned
     -- until this function returns below; just disable directly instead.
-    priceEditBox:Disable()
+    SetPriceInputEnabled(priceInputFrame, false)
     durationButton:Disable()
     resetButton:Disable()
 
