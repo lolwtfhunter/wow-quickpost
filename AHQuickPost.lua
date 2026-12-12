@@ -939,13 +939,12 @@ local function GetRow(i)
     return row
 end
 
-RefreshFlaggedWindow = function()
-    if not flaggedWindow then return end
-
-    currentStacks = FindFlaggedStacks()
-
-    local prevBag, prevSlot, prevIndex = selectedBag, selectedSlot, selectedIndex
-
+-- Pure UI rebuild from the CURRENT `currentStacks` - no bag scan. Split out
+-- from RefreshFlaggedWindow so a successful post can update the list from
+-- an optimistic in-memory edit (see PostSelectedEntry) without a live
+-- rescan, which lags a frame or more behind the server actually removing
+-- the posted item from its bag slot.
+local function RebuildRows()
     local prevAnchor = flaggedWindow.listAnchor
     for i, entry in ipairs(currentStacks) do
         local row = GetRow(i)
@@ -964,15 +963,16 @@ RefreshFlaggedWindow = function()
         rowPool[i]:Hide()
     end
     flaggedWindow.listContent:SetHeight(math.max(1, #currentStacks * (ROW_HEIGHT + 2)))
-
     flaggedWindow.countText:SetText(("%d item(s) flagged for Auction"):format(CountFlagged()))
+end
 
-    -- Re-pick the selection: same physical stack if it's still here
-    -- (partial post - some of the stack remains), otherwise whatever's now
-    -- at the same list position (the posted stack is gone, so this is
-    -- effectively "the next item"), otherwise the first row, otherwise
-    -- nothing. This is what makes posting the selected item automatically
-    -- advance to the next one.
+-- Re-picks the selection against the (already rebuilt) `currentStacks`:
+-- same physical stack if it's still here (partial post - some of the
+-- stack remains), otherwise whatever's now at the same list position (the
+-- posted stack is gone, so this is effectively "the next item"), otherwise
+-- the first row, otherwise nothing. This is what makes posting the
+-- selected item automatically advance to the next one.
+local function ReselectAfter(prevBag, prevSlot, prevIndex)
     local newIndex
     if prevBag then
         for i, s in ipairs(currentStacks) do
@@ -989,6 +989,14 @@ RefreshFlaggedWindow = function()
         newIndex = 1
     end
     SelectIndex(newIndex)
+end
+
+RefreshFlaggedWindow = function()
+    if not flaggedWindow then return end
+    local prevBag, prevSlot, prevIndex = selectedBag, selectedSlot, selectedIndex
+    currentStacks = FindFlaggedStacks()
+    RebuildRows()
+    ReselectAfter(prevBag, prevSlot, prevIndex)
 end
 
 -- Exposed globally so AH QuickMail.lua's "mailauction" category can
@@ -1027,13 +1035,33 @@ local function PostSelectedEntry()
         else
             print(WARN .. ("Couldn't post %s - %s."):format(entry.link, skipReason))
         end
+        RefreshFlaggedWindow()
     elseif ok then
         print(PREFIX .. ("Posted %s %s."):format(entry.link, detail))
+        -- Deferred, not immediate: an immediate rescan here raced the
+        -- server actually removing the item from its bag slot (posting
+        -- isn't instantaneous), so it kept re-showing - and re-selecting -
+        -- the just-posted stack, making a second Post Selected click fail
+        -- with "item is no longer in that bag slot". Also can't just
+        -- optimistically remove the entry in-memory instead of waiting:
+        -- ComputeQuantity can cap a post below the stack's full count
+        -- (Auctionator's per-item-class default quantity setting), so a
+        -- successful post doesn't always empty the slot - only a real
+        -- rescan knows whether this stack is gone or just smaller now.
+        -- The button is disabled meanwhile so that race isn't re-openable
+        -- by a quick second click.
+        if flaggedWindow then flaggedWindow.postButton:Disable() end
+        if C_Timer and C_Timer.After then
+            C_Timer.After(0.3, function()
+                if RefreshFlaggedWindow then RefreshFlaggedWindow() end
+            end)
+        else
+            RefreshFlaggedWindow()
+        end
     else
         print(ERR .. ("Failed to post %s: %s"):format(entry.link, tostring(err)))
+        RefreshFlaggedWindow()
     end
-
-    RefreshFlaggedWindow()
 end
 
 local function CreateFlaggedWindow()
@@ -1113,12 +1141,24 @@ local function CreateFlaggedWindow()
     postButton:SetScript("OnClick", PostSelectedEntry)
     window.postButton = postButton
 
-    local help = window:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    help:SetPoint("TOPLEFT", postButton, "BOTTOMLEFT", 0, -8)
-    help:SetPoint("RIGHT", window, "RIGHT", -14, 0)
-    help:SetJustifyH("LEFT")
-    help:SetWordWrap(true)
-    help:SetText("Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. Posting advances the selection to the next flagged item automatically.")
+    -- A hover tooltip (like the "?" help icon pattern), not permanent
+    -- inline text - the window is sized to fit its controls, not a long
+    -- wrapped paragraph below them, and permanent text that doesn't fit
+    -- renders past the backdrop's edge with no background of its own,
+    -- floating directly over the 3D world behind it.
+    local helpIcon = CreateFrame("Button", nil, window)
+    helpIcon:SetSize(16, 16)
+    helpIcon:SetPoint("RIGHT", closeButton, "LEFT", -6, 0)
+    local helpIconText = helpIcon:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    helpIconText:SetAllPoints()
+    helpIconText:SetText("|cffffd200(?)|r")
+    local helpText = "Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. Posting advances the selection to the next flagged item automatically."
+    helpIcon:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText(helpText, nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    helpIcon:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     flaggedWindow = window
     return window
@@ -1129,6 +1169,14 @@ local function OnAuctionHouseShown()
     local window = CreateFlaggedWindow()
     if window then
         window:Show()
+        -- Reset selection on every fresh open - without this, a stack
+        -- selected during a PREVIOUS Auction House visit this session
+        -- (its bag/slot persisting in these upvalues after the window was
+        -- hidden) could still match on re-open and win tier 1 of
+        -- RefreshFlaggedWindow's reselect logic below, highlighting
+        -- whatever list position that same stack happens to land at this
+        -- time instead of the top row the user expects to see first.
+        selectedBag, selectedSlot, selectedIndex = nil, nil, nil
         RefreshFlaggedWindow()
     end
 end
@@ -1170,6 +1218,7 @@ function AHQuickPost_ToggleFlaggedWindow()
         window:Hide()
     else
         window:Show()
+        selectedBag, selectedSlot, selectedIndex = nil, nil, nil -- see OnAuctionHouseShown's matching reset for why
         RefreshFlaggedWindow()
     end
 end

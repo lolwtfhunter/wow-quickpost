@@ -696,6 +696,96 @@ function Shared.SetGranularMailAuction(value)
 end
 
 -- ---------------------------------------------------------------------------
+-- A single key-capture row (label + current-key button + Clear), the same
+-- capture-frame/OnKeyDown/OnMouseDown pattern every Options panel in this
+-- addon already built its own copy of. Factored out once a 3rd near-
+-- identical copy was about to be added (AH QuickPost's Mail/Auction
+-- flagging section, v2.37) - existing rows elsewhere aren't retrofitted to
+-- use this, only new ones.
+-- Returns labelFS, button, clearButton, Refresh (re-reads the live bound
+-- key, e.g. after Key Bindings is used directly instead of this button).
+-- ---------------------------------------------------------------------------
+function Shared.BuildKeyCaptureRow(panel, anchorTo, labelText, bindingName)
+    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -16)
+    label:SetText(labelText)
+
+    local button = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    button:SetSize(160, 24)
+    button:SetPoint("LEFT", label, "RIGHT", 12, 0)
+
+    local captureFrame = CreateFrame("Frame", nil, panel)
+    captureFrame:Hide()
+    captureFrame:EnableKeyboard(true)
+    captureFrame:EnableMouse(true)
+    captureFrame:SetPropagateKeyboardInput(false)
+
+    local function Refresh()
+        button:SetText(GetBindingKey(bindingName) or "Not Bound")
+    end
+
+    local function StopCapture()
+        captureFrame:Hide()
+        Refresh()
+    end
+
+    local function ApplyKey(key)
+        local existing = GetBindingKey(bindingName)
+        if existing then
+            SetBinding(existing, nil)
+        end
+        SetBinding(key, bindingName)
+        SaveBindings(GetCurrentBindingSet())
+        StopCapture()
+    end
+
+    button:SetScript("OnClick", function()
+        button:SetText("Press a key...")
+        captureFrame:Show()
+    end)
+
+    captureFrame:SetScript("OnKeyDown", function(self, key)
+        if key == "ESCAPE" then
+            StopCapture()
+            return
+        end
+        if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL"
+            or key == "LALT" or key == "RALT" or key == "UNKNOWN" then
+            return
+        end
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyKey(prefix .. key)
+    end)
+
+    captureFrame:SetScript("OnMouseDown", function(self, mouseButton)
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyKey(prefix .. mouseButton)
+    end)
+
+    local clearButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clearButton:SetSize(70, 24)
+    clearButton:SetPoint("LEFT", button, "RIGHT", 8, 0)
+    clearButton:SetText("Clear")
+    clearButton:SetScript("OnClick", function()
+        local existing = GetBindingKey(bindingName)
+        if existing then
+            SetBinding(existing, nil)
+            SaveBindings(GetCurrentBindingSet())
+        end
+        StopCapture()
+    end)
+
+    Refresh()
+    return label, button, clearButton, Refresh
+end
+
+-- ---------------------------------------------------------------------------
 -- A bold, boxed tooltip line, shared by every module that appends its own
 -- status/suggestion line to an item's tooltip (AH QuickMail's "Flagged for
 -- Mail", AH QuickVendor's "Flagged for Vendor", AH QuickSuggest's "Vendor
