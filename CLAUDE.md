@@ -1710,6 +1710,65 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   the deposit alone would exceed the total - an underpriced or
   near-worthless item) rather than always green, since "net if sold" can
   genuinely be negative for a cheap item with a disproportionate deposit.
+- **v2.42: the post-then-fail race (v2.37's first fix attempt) was still
+  happening - fixed properly this time with an event-driven wait instead
+  of a fixed delay.** The user's own screenshot showed the exact v2.37
+  symptom recurring: "Posted X... Auction created... Failed to post X:
+  item is no longer in that bag slot" back to back, for two different
+  items in the same session. Root cause of why the v2.37 fix (a flat
+  `C_Timer.After(0.3, ...)` before rescanning) wasn't enough: 0.3 seconds
+  is a GUESS at how long the server takes to actually remove the posted
+  item from its bag slot, and on this connection/server it sometimes
+  takes longer - a rescan that runs before that happens just re-finds the
+  "already posted" stack still sitting there, re-enabling Post Selected
+  for a second click that's now guaranteed to fail once the item really
+  does disappear a moment later. This is exactly backwards from "wait
+  long enough" - no fixed delay is actually safe, since the real wait
+  time is server/latency-dependent, not constant.
+  - **Fix: `WaitForSlotChange(bag, slot, prevCount, callback)`** (new, just
+    above `PostSelectedEntry`) polls the EXACT posted bag/slot (via the
+    existing `GetSlotInfo` bag-API shim, not a new one) rather than
+    guessing a duration - it registers a `BAG_UPDATE` listener (fires on
+    every bag change, possibly more than once per real change, but each
+    check is cheap enough that this doesn't matter) and only fires
+    `callback` once that specific slot's item count has actually dropped
+    below what it was right after posting (or the slot's gone empty
+    entirely) - a factual confirmation instead of a timing assumption. A
+    generous 8-second fallback timeout still fires `callback` regardless,
+    in case the slot never changes for some other reason (defensive, so
+    the window can't get stuck disabled forever).
+  - `PostSelectedEntry`'s `ok` branch now calls this instead of
+    `C_Timer.After(0.3, ...)` - same surrounding logic otherwise (button
+    still disabled meanwhile, still can't optimistically remove the entry
+    in-memory because `ComputeQuantity` can cap a post below the full
+    stack - see the v2.37 writeup above for why).
+- **v2.42: AH QuickSuggest wasn't suggesting anything for a wand a hybrid
+  class (Paladin, in the reported case) could never actually equip** -
+  found by the user while browsing bags, no suggestion box appeared on a
+  perfectly good BoE wand. Root cause: `INVTYPE_RANGED`/`RANGEDRIGHT`/
+  `THROWN` all map to `"RangedSlot"` in `EQUIP_LOC_SLOT_NAMES` - but for
+  hybrid classes that slot holds a Relic (Libram/Idol/Totem/Sigil, its own
+  `INVTYPE_RELIC` equip loc) instead of an actual ranged weapon, and
+  `IsNotUsefulUpgrade` was comparing the wand's score directly against
+  whatever occupied that slot with no check that the two were even the
+  same KIND of item. A Relic typically scores very low (few or no stats
+  in `GetItemStats`' tracked keys), so the wand's real stats made it look
+  like a huge upgrade over the "equipped" Relic - concluding "yes, useful"
+  and suppressing the suggestion - when the true situation is the exact
+  opposite: this class can NEVER equip a ranged weapon there at all,
+  regardless of its stats, since the slot is permanently a Relic slot for
+  them.
+  - **Fix**: a new check in `IsNotUsefulUpgrade`, before the generic score
+    comparison - if the candidate's equip loc is one of the three ranged-
+    weapon types (`RANGED_WEAPON_LOCS`, new) and the slot's current
+    occupant's OWN equip loc (`GetEquipLocOf`, new - just `GetItemInfo`'s
+    9th return) is `"INVTYPE_RELIC"`, the item is unconditionally "not
+    useful" (never equippable here, full stop) - same early-return shape
+    as the existing armor-material-mismatch check just below it, not a
+    new design pattern. This correctly routes an unequippable-for-your-
+    class wand/bow/gun/thrown weapon into the same "suggest vendoring/
+    auctioning it" path a stat downgrade already takes, instead of
+    silently concluding it's fine to keep.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

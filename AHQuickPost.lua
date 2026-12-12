@@ -1168,6 +1168,50 @@ function AHQuickPost_RefreshPanel()
     if RefreshPanel then RefreshPanel() end
 end
 
+-- Waits for a specific bag/slot to actually empty out or shrink (prevCount
+-- was its count right after posting) before firing callback - used instead
+-- of a fixed delay after a successful post. A fixed delay (v2.37's
+-- original fix, 0.3s) assumed the server always removes the item from its
+-- bag slot within that window; on a slower/higher-latency connection it
+-- doesn't always, and a refresh that runs too early just re-finds the
+-- "already posted" stack still sitting there, re-enabling Post Selected
+-- for a second click that's now guaranteed to fail once the item really
+-- does disappear moments later. Polls on BAG_UPDATE (fires on every bag
+-- change, possibly more than once for one real change - cheap enough to
+-- just re-check each time) with a generous fallback timeout in case the
+-- slot never actually changes for some other reason.
+local function WaitForSlotChange(bag, slot, prevCount, callback)
+    local function SlotHasChanged()
+        local _, count = GetSlotInfo(bag, slot)
+        return not count or count < (prevCount or 1)
+    end
+    if SlotHasChanged() then
+        callback()
+        return
+    end
+    local watcher = CreateFrame("Frame")
+    local elapsed = 0
+    local MAX_WAIT = 8
+    local function Finish()
+        watcher:UnregisterAllEvents()
+        watcher:SetScript("OnUpdate", nil)
+        watcher:SetScript("OnEvent", nil)
+        callback()
+    end
+    watcher:RegisterEvent("BAG_UPDATE")
+    watcher:SetScript("OnEvent", function()
+        if SlotHasChanged() then
+            Finish()
+        end
+    end)
+    watcher:SetScript("OnUpdate", function(self, delta)
+        elapsed = elapsed + delta
+        if elapsed >= MAX_WAIT then
+            Finish()
+        end
+    end)
+end
+
 local function PostSelectedEntry()
     if InCombatLockdown() then
         print(ERR .. "Can't post while in combat.")
@@ -1199,11 +1243,13 @@ local function PostSelectedEntry()
         RefreshFlaggedWindow()
     elseif ok then
         print(PREFIX .. ("Posted %s %s."):format(entry.link, detail))
-        -- Deferred, not immediate: an immediate rescan here raced the
-        -- server actually removing the item from its bag slot (posting
-        -- isn't instantaneous), so it kept re-showing - and re-selecting -
-        -- the just-posted stack, making a second Post Selected click fail
-        -- with "item is no longer in that bag slot". Also can't just
+        -- Waits for the server to actually remove/shrink this exact bag
+        -- slot before rescanning - a rescan that runs before that happens
+        -- just re-finds the "already posted" stack still sitting there,
+        -- re-enabling Post Selected for a second click that's now
+        -- guaranteed to fail once the item really does disappear moments
+        -- later (see WaitForSlotChange above - this used to be a flat
+        -- 0.3s delay, which wasn't always long enough). Also can't just
         -- optimistically remove the entry in-memory instead of waiting:
         -- ComputeQuantity can cap a post below the stack's full count
         -- (Auctionator's per-item-class default quantity setting), so a
@@ -1212,13 +1258,10 @@ local function PostSelectedEntry()
         -- The button is disabled meanwhile so that race isn't re-openable
         -- by a quick second click.
         if flaggedWindow then flaggedWindow.postButton:Disable() end
-        if C_Timer and C_Timer.After then
-            C_Timer.After(0.3, function()
-                if RefreshFlaggedWindow then RefreshFlaggedWindow() end
-            end)
-        else
-            RefreshFlaggedWindow()
-        end
+        local _, prevCount = GetSlotInfo(entry.bag, entry.slot)
+        WaitForSlotChange(entry.bag, entry.slot, prevCount, function()
+            if RefreshFlaggedWindow then RefreshFlaggedWindow() end
+        end)
     else
         print(ERR .. ("Failed to post %s: %s"):format(entry.link, tostring(err)))
         RefreshFlaggedWindow()

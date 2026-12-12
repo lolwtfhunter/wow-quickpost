@@ -288,6 +288,22 @@ local REAL_ARMOR_SUBCLASSES = {
 -- toward vendoring/auctioning something they might still need for a quest.
 local QUEST_ITEM_CLASS_ID = (Enum and Enum.ItemClass and Enum.ItemClass.Questitem) or 12
 
+-- The "RangedSlot" inventory slot number is shared by two completely
+-- unrelated item families: actual ranged weapons (bows/guns/wands/thrown)
+-- for classes that use it that way, and Relics (Librams/Idols/Totems/
+-- Sigils) for hybrid classes (Paladin/Druid/Shaman/DK) that use the same
+-- slot number for those instead. A class whose ranged slot holds a Relic
+-- can never equip an actual ranged weapon there at all, no matter its
+-- stats - comparing a wand's score against that Relic's (usually much
+-- lower) score would wrongly read as a huge upgrade and suppress the
+-- suggestion entirely. See the check in IsNotUsefulUpgrade below.
+local RANGED_WEAPON_LOCS = { INVTYPE_RANGED = true, INVTYPE_RANGEDRIGHT = true, INVTYPE_THROWN = true }
+
+local function GetEquipLocOf(link)
+    local _, _, _, _, _, _, _, _, equipLoc = GetItemInfo(link)
+    return equipLoc
+end
+
 local myFocus, myArmorType
 local myGearCacheValid = false
 
@@ -354,6 +370,13 @@ local UPGRADE_MARGIN = 0.92 -- must score below 92% of the equipped item to coun
 local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID)
     local slotIDs = GetCandidateSlotIDs(equipLoc)
     if not slotIDs then return false end -- unsupported slot type - no opinion
+
+    if RANGED_WEAPON_LOCS[equipLoc] then
+        local occupantLink = GetInventoryItemLink("player", slotIDs[1])
+        if occupantLink and GetEquipLocOf(occupantLink) == "INVTYPE_RELIC" then
+            return true -- this class's ranged slot is a Relic slot - a ranged weapon here is never usable, regardless of score
+        end
+    end
 
     if itemClassID == ARMOR_CLASS_ID and REAL_ARMOR_SUBCLASSES[itemSubClassID] then
         local _, currentArmorType = GetMyGearProfile()
