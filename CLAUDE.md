@@ -1141,6 +1141,48 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   away that rare width-lag edge case entirely in exchange for there being
   no deferred logic left anywhere in this box's rendering path that could
   still be the source of a flicker.
+- **v2.32: grey (Poor-quality) items now auto-flag for vendor by default,
+  with a per-item escape hatch** (`AHQuickVendor.lua`). `IsFlagged(itemID)`
+  used to be a straight `db.flagged[itemID]` lookup; it's now true if
+  EITHER that explicit flag is set OR the item is Poor quality (checked via
+  `GetItemInfo(itemID)`'s 3rd return, `quality == 0` - same global
+  `GetItemInfo` call already used elsewhere in this file/AHQuickSuggest.lua,
+  works off a bare itemID, no link needed) AND `db.autoFlagGrey` is on AND
+  the itemID isn't in the new `db.greyExcluded` table AND the item isn't
+  already flagged for mail instead (`AHQuickShared.IsItemFlagged("mail",
+  itemID)` - a grey item the user explicitly chose to mail must never also
+  auto-vendor; the existing mail/vendor mutual-exclusion system only guards
+  `db.flagged` entries against each other, so this check was added
+  separately since the grey rule bypasses that table entirely). Every
+  existing consumer of the old `IsFlagged` (the bag-icon red-dot overlay,
+  the "Flagged for Vendor" tooltip line, `FindFlaggedStacks` for
+  auto-sell/Sell-Flagged-Items) picks this up automatically with no call-site
+  changes, since they all already went through this one function. The
+  keybind toggle (`AHQuickVendor_ToggleFlagHoveredKey`, default DELETE) now
+  branches three ways: an explicitly-flagged item unflags entirely as
+  before; a grey item not claimed by mail toggles `db.greyExcluded[itemID]`
+  (exempt it from the auto rule, or un-exempt it) rather than touching
+  `db.flagged` at all, so it stays governed by the grey rule going forward
+  if re-enabled; anything else (non-grey, or grey-but-mailed) falls through
+  to the original explicit-flag behavior, including stealing the item back
+  from mail. `db.autoFlagGrey` (default true) is a whole-rule off-switch,
+  exposed as an options-panel toggle button (next to the existing auto-sell
+  toggle) and `/qv autogrey on|off`. The exclusion list itself gets its own
+  options-panel section below the explicit flagged-items list, reusing
+  `AHQuickShared.BuildFlaggedItemsSection` a second time in this file
+  pointed at `db.greyExcluded` (same pattern AHQuickSuggest.lua already
+  uses for its separate "ignored items" list) - deliberately not folded
+  into the existing flagged-items list UI, since explicit flags and grey
+  exclusions are opposite concepts (one *adds* items to vendor, the other
+  *removes* specific ones from an automatic rule) and showing them in one
+  undifferentiated list would make it unclear which an item meant. Options
+  panel `CONTENT_HEIGHT` bumped 480 -> 760 to fit the new toggle and section
+  (harmless to overshoot, since this is a scrollable frame). No changes to
+  `AHQuickMail.lua` - it only ever reads its own `db.flagged` table, so it
+  can't see (and doesn't need to see) the grey-auto-vendor rule; the one
+  direction that matters (don't auto-vendor something explicitly mailed) is
+  handled entirely from AHQuickVendor's side via `IsItemFlagged("mail", ...)`
+  above.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

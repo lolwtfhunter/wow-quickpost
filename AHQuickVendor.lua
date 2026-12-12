@@ -39,6 +39,8 @@ local function EnsureProfile(name)
         rootDB.profiles[name] = p
     end
     p.autoSell = (p.autoSell == nil) and true or p.autoSell -- sell flagged items the instant a vendor window opens, by default
+    p.autoFlagGrey = (p.autoFlagGrey == nil) and true or p.autoFlagGrey -- treat Poor-quality (grey) items as flagged-for-vendor by default
+    p.greyExcluded = p.greyExcluded or {} -- itemIDs explicitly opted OUT of the autoFlagGrey rule above
     if p.flagged == nil then
         -- One-time migration: flags used to live per-character
         -- (AHQuickVendorCharDB.flagged, keyed by item ID). Seed this
@@ -154,13 +156,43 @@ end
 -- QuickMail - a flag survives inventory shuffling and covers anything you
 -- pick up later too, and persists across sessions until you unflag it.
 -- ---------------------------------------------------------------------------
+-- Poor-quality ("grey") items are virtually flagged for vendor without
+-- needing an entry in db.flagged for every single one - GetItemInfo works
+-- off a bare itemID (no link needed), same as the other GetItemInfo call
+-- sites across this addon family. Quality 0 is Enum.ItemQuality.Poor.
+local function IsGreyQuality(itemID)
+    if not itemID then return false end
+    local _, _, quality = GetItemInfo(itemID)
+    return quality == 0
+end
+
+local function IsGreyExcluded(itemID)
+    return itemID and db.greyExcluded[itemID] and true or false
+end
+
+-- True if itemID currently counts as flagged to vendor, whether that's an
+-- explicit flag (db.flagged) or the automatic grey-quality rule - the
+-- grey rule defers to an explicit mail flag (never auto-vendor something
+-- the user mailed instead) and to a per-item exclusion the user set via
+-- AHQuickVendor_ToggleFlagHoveredKey.
 local function IsFlagged(itemID)
-    return itemID and db.flagged[itemID]
+    if not itemID then return false end
+    if db.flagged[itemID] then return true end
+    if not db.autoFlagGrey then return false end
+    if db.greyExcluded[itemID] then return false end
+    if AHQuickShared.IsItemFlagged("mail", itemID) then return false end
+    return IsGreyQuality(itemID)
 end
 
 local function CountFlagged()
     local n = 0
     for _ in pairs(db.flagged) do n = n + 1 end
+    return n
+end
+
+local function CountGreyExcluded()
+    local n = 0
+    for _ in pairs(db.greyExcluded) do n = n + 1 end
     return n
 end
 
@@ -275,13 +307,32 @@ function AHQuickVendor_ToggleFlagHoveredKey()
         return
     end
 
-    if IsFlagged(itemID) then
+    if db.flagged[itemID] then
+        -- Explicitly flagged - unflag it entirely, same as always.
         AHQuickShared.SetItemFlag("vendor", itemID, false)
         print(PREFIX .. ("Unflagged %s."):format(link))
-    else
-        AHQuickShared.SetItemFlag("vendor", itemID, true)
-        print(PREFIX .. ("Flagged %s to vendor - sells automatically next time you open a vendor (or use Sell Flagged)."):format(link))
+        return
     end
+
+    -- Grey items are auto-flagged by quality (see IsFlagged) unless
+    -- something else already claims them (mailed instead) - toggle the
+    -- per-item exclusion rather than the explicit flag so the item stays
+    -- governed by the grey rule going forward, just opted out of it.
+    if db.autoFlagGrey and IsGreyQuality(itemID) and not AHQuickShared.IsItemFlagged("mail", itemID) then
+        if db.greyExcluded[itemID] then
+            db.greyExcluded[itemID] = nil
+            ForceContainerRefresh()
+            print(PREFIX .. ("%s will auto-sell again (grey item)."):format(link))
+        else
+            db.greyExcluded[itemID] = true
+            ForceContainerRefresh()
+            print(PREFIX .. ("%s excluded from auto-vendor, even though it's grey quality."):format(link))
+        end
+        return
+    end
+
+    AHQuickShared.SetItemFlag("vendor", itemID, true)
+    print(PREFIX .. ("Flagged %s to vendor - sells automatically next time you open a vendor (or use Sell Flagged)."):format(link))
 end
 
 BINDING_HEADER_AHQUICKVENDOR = "AH QuickVendor"
@@ -459,7 +510,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Hover any item, anywhere, and press the key below to flag or unflag it to sell to a vendor - handy for soulbound junk you can't mail, or anything else not worth auctioning. Flagged items sell automatically when you open a vendor (unless you turn that off below), or anytime via Sell Flagged Items.")
+    subtitle:SetText("Hover any item, anywhere, and press the key below to flag or unflag it to sell to a vendor - handy for soulbound junk you can't mail, or anything else not worth auctioning. Flagged items sell automatically when you open a vendor (unless you turn that off below), or anytime via Sell Flagged Items. Grey (Poor-quality) items are flagged for vendor automatically - press the same key on one to exempt it instead.")
 
     -- Profiles: shared dropdown/buttons, same profile selectable from AH
     -- QuickPost's and AH QuickMail's panels too - see AHQuickShared.lua.
@@ -564,8 +615,27 @@ local function BuildOptionsPanel()
 
     local autoSellSep = AddSeparator(panel, autoSellHelp)
 
+    -- Auto-flag-grey toggle
+    local autoGreyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    autoGreyButton:SetSize(260, 24)
+    autoGreyButton:SetPoint("TOPLEFT", autoSellSep, "BOTTOMLEFT", 0, -16)
+    local function RefreshAutoGreyButton()
+        autoGreyButton:SetText(db.autoFlagGrey and "Auto-Flag Grey Items: ON" or "Auto-Flag Grey Items: OFF")
+    end
+    autoGreyButton:SetScript("OnClick", function()
+        db.autoFlagGrey = not db.autoFlagGrey
+        RefreshAutoGreyButton()
+        ForceContainerRefresh()
+        if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+    end)
+    local autoGreyHelp = AddHelpText(panel, autoGreyButton,
+        "When on, every Poor-quality (grey) item counts as flagged for vendor automatically - no need to flag each one by hand. Press your flag key on a specific grey item to exempt just that one (see the exclusion list below).",
+        autoGreyButton)
+
+    local autoGreySep = AddSeparator(panel, autoGreyHelp)
+
     local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    flaggedLabel:SetPoint("TOPLEFT", autoSellSep, "BOTTOMLEFT", 0, -16)
+    flaggedLabel:SetPoint("TOPLEFT", autoGreySep, "BOTTOMLEFT", 0, -16)
     flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
 
     local clearAllButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
@@ -604,7 +674,7 @@ local function BuildOptionsPanel()
     -- list itself now lives in its own fixed-height nested scroll box (see
     -- AHQuickShared.BuildFlaggedItemsSection), so this no longer needs to
     -- grow with the flagged count like it used to.
-    local CONTENT_HEIGHT = 480
+    local CONTENT_HEIGHT = 760
     local function UpdateContentHeight()
         SetContentHeight(CONTENT_HEIGHT)
     end
@@ -617,6 +687,59 @@ local function BuildOptionsPanel()
         afterChange = function()
             ForceContainerRefresh()
             flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+            if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+            UpdateContentHeight()
+        end,
+    })
+
+    -- Grey-item exclusion list: itemIDs explicitly opted out of the
+    -- autoFlagGrey rule above - separate from (and anchored below) the
+    -- explicit flagged list, same shared nested-scroll-box component.
+    local greyExcludedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    greyExcludedLabel:SetPoint("TOPLEFT", flaggedListBottom, "BOTTOMLEFT", 0, -16)
+    greyExcludedLabel:SetText(("Grey items exempted from auto-vendor (this profile): %d"):format(CountGreyExcluded()))
+
+    local clearGreyExcludedButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clearGreyExcludedButton:SetSize(150, 24)
+    clearGreyExcludedButton:SetPoint("LEFT", greyExcludedLabel, "RIGHT", 12, 0)
+    clearGreyExcludedButton:SetText("Clear All Exemptions")
+
+    local RefreshGreyExcludedList -- assigned just below; referenced by the confirm dialog
+
+    StaticPopupDialogs["AHQUICKVENDOR_CLEAR_GREY_EXCLUDED"] = {
+        text = "Clear all %d grey-item exemption(s) for profile '%s'? Every grey item will auto-vendor again.",
+        button1 = "Clear",
+        button2 = "Cancel",
+        OnAccept = function()
+            wipe(db.greyExcluded)
+            ForceContainerRefresh()
+            greyExcludedLabel:SetText(("Grey items exempted from auto-vendor (this profile): %d"):format(CountGreyExcluded()))
+            if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+            if RefreshGreyExcludedList then RefreshGreyExcludedList() end
+            print(PREFIX .. "Cleared all grey-item exemptions for this profile.")
+        end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    clearGreyExcludedButton:SetScript("OnClick", function()
+        StaticPopup_Show("AHQUICKVENDOR_CLEAR_GREY_EXCLUDED", CountGreyExcluded(), AHQuickShared.GetActiveProfileName())
+    end)
+
+    local greyExcludedHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    greyExcludedHelp:SetPoint("TOPLEFT", greyExcludedLabel, "BOTTOMLEFT", 0, -10)
+    greyExcludedHelp:SetWidth(520)
+    greyExcludedHelp:SetJustifyH("LEFT")
+    greyExcludedHelp:SetText("Items here stay grey quality but won't auto-sell or show as flagged - press your flag key on one again (or remove it here) to let the auto-vendor rule cover it once more.")
+
+    local greyExcludedListBottom
+    greyExcludedListBottom, RefreshGreyExcludedList = AHQuickShared.BuildFlaggedItemsSection(panel, greyExcludedHelp, {
+        displayName = "AH QuickVendor",
+        getFlagged = function() return db.greyExcluded end,
+        setFlag = function(itemID, value)
+            if value then db.greyExcluded[itemID] = true else db.greyExcluded[itemID] = nil end
+        end,
+        afterChange = function()
+            ForceContainerRefresh()
+            greyExcludedLabel:SetText(("Grey items exempted from auto-vendor (this profile): %d"):format(CountGreyExcluded()))
             if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
             UpdateContentHeight()
         end,
@@ -648,8 +771,11 @@ local function BuildOptionsPanel()
         RefreshProfiles()
         keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")))
         RefreshAutoSellButton()
+        RefreshAutoGreyButton()
         flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
         RefreshFlaggedList()
+        greyExcludedLabel:SetText(("Grey items exempted from auto-vendor (this profile): %d"):format(CountGreyExcluded()))
+        RefreshGreyExcludedList()
         UpdateContentHeight()
     end
     outerPanel:SetScript("OnShow", RefreshAll)
@@ -711,11 +837,19 @@ SlashCmdList["AHQUICKVENDOR"] = function(msg)
         if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
         print(PREFIX .. "Cleared all vendor flags for profile '" .. AHQuickShared.GetActiveProfileName() .. "'.")
 
+    elseif cmd == "cleargrey" then
+        wipe(db.greyExcluded)
+        ForceContainerRefresh()
+        if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+        print(PREFIX .. "Cleared all grey-item exemptions for profile '" .. AHQuickShared.GetActiveProfileName() .. "'.")
+
     elseif cmd == "flagged" then
-        print(PREFIX .. CountFlagged() .. " item(s) flagged to vendor (profile '" .. AHQuickShared.GetActiveProfileName() .. "').")
+        print(PREFIX .. CountFlagged() .. " item(s) explicitly flagged to vendor (profile '" .. AHQuickShared.GetActiveProfileName() .. "').")
         for itemID in pairs(db.flagged) do
             print(PREFIX .. "  flagged itemID: " .. tostring(itemID))
         end
+        print(PREFIX .. (db.autoFlagGrey and "Grey items auto-vendor too (ON)." or "Grey items do NOT auto-vendor (OFF)."))
+        print(PREFIX .. CountGreyExcluded() .. " grey item(s) exempted from that rule.")
 
     elseif cmd == "debug" then
         print(PREFIX .. "Bags scanned: " .. table.concat(GetBagIndices(), ", "))
@@ -734,6 +868,21 @@ SlashCmdList["AHQUICKVENDOR"] = function(msg)
             print(PREFIX .. "Auto-sell on vendor open: OFF.")
         else
             print(ERR .. "Usage: /qv autosell on|off")
+        end
+
+    elseif cmd == "autogrey" then
+        if rest == "on" then
+            db.autoFlagGrey = true
+            ForceContainerRefresh()
+            if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+            print(PREFIX .. "Auto-flag grey items: ON.")
+        elseif rest == "off" then
+            db.autoFlagGrey = false
+            ForceContainerRefresh()
+            if AHQuickVendor_RefreshPanel then AHQuickVendor_RefreshPanel() end
+            print(PREFIX .. "Auto-flag grey items: OFF.")
+        else
+            print(ERR .. "Usage: /qv autogrey on|off")
         end
 
     elseif cmd == "profile" then
@@ -785,8 +934,9 @@ SlashCmdList["AHQUICKVENDOR"] = function(msg)
         AHQuickVendor_OpenOptions()
 
     else
-        print(PREFIX .. "Commands: /qv sell | clear | flagged | debug | autosell on|off | profile [...] | options")
+        print(PREFIX .. "Commands: /qv sell | clear | cleargrey | flagged | debug | autosell on|off | autogrey on|off | profile [...] | options")
         print(PREFIX .. "Hover any item and press your flag keybind (default DELETE) to flag/unflag it to vendor.")
+        print(PREFIX .. "Grey items auto-vendor by default (autogrey) - press the same keybind on one to exempt it instead.")
         print(PREFIX .. "/qv profile lets you create/switch/delete profiles and assign one to any character, even ones not logged in.")
     end
 end
