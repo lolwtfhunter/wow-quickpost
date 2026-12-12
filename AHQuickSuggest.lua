@@ -491,6 +491,13 @@ end
 local SUGGESTION_PRESET = "auction"
 
 local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPrice)
+    -- A soulbound item with no vendor value either can't be vendored (no
+    -- price) or auctioned (soulbound) - genuinely nothing to suggest, so
+    -- don't show an empty/misleading "Vendor it" box for it. Centralized
+    -- here (not duplicated at each OnTooltipItem call site) so it guards
+    -- both the gear and non-gear suggestion paths the same way.
+    if isSoulbound and not (sellPrice and sellPrice > 0) then return end
+
     -- Read BEFORE adding our own entry - whether a "Flagged for..." box
     -- already opened this pass (see Shared.HasOpenBoxThisPass) tells us to
     -- dim our own row rather than compete with it for visual weight, per
@@ -518,6 +525,13 @@ local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPr
         AHQuickShared.AddBoxedTooltipLine(tooltip, SUGGESTION_PRESET, "Interface\\Icons\\INV_Misc_Gavel_01", "Suggestion: Auction House", diff, dim)
     end
 end
+
+-- Forward-declared - OnTooltipItem (next) calls this before its real body
+-- is assigned further below. Same forward-declare-then-assign pattern this
+-- project already uses elsewhere for this exact lexical-scoping gotcha: a
+-- `local function` defined later in the file isn't visible to a closure
+-- written earlier, even though it only runs later.
+local RetryOnItemInfoReceived
 
 -- ---------------------------------------------------------------------------
 -- Tooltip hook. Deliberately separate from (and appended after) AH
@@ -551,7 +565,17 @@ local function OnTooltipItem(tooltip)
     if not bag then return end -- not in your own bags - no opinion (vendor stock, AH listing, someone else's gear, etc.)
 
     local name, _, _, _, _, _, _, _, equipLoc, _, sellPrice, itemClassID, itemSubClassID, bindType = GetItemInfo(link)
-    if not name then return end
+    if not name then
+        -- Item data isn't cached yet (common for something you haven't
+        -- inspected before this session) - GetItemInfo returns nothing
+        -- until the server responds, and nothing re-runs this postcall
+        -- just because that arrives a moment later unless something asks
+        -- it to. Retry once the data actually lands, instead of silently
+        -- never showing a suggestion for whatever happened to be
+        -- uncached the first time it was hovered.
+        RetryOnItemInfoReceived(itemID)
+        return
+    end
 
     local key = GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")
     local slotIDs = equipLoc and equipLoc ~= "" and GetCandidateSlotIDs(equipLoc)
@@ -565,12 +589,43 @@ local function OnTooltipItem(tooltip)
         -- there's no "upgrade" concept here, just a nudge to flag it one way
         -- or the other if it's actually sellable. Already excluded above:
         -- anything already flagged for mail/vendor. Excluded here: quest
-        -- items, and anything with no sell value at all (nothing to gain by
-        -- flagging it either way).
+        -- items, and anything with no value by EITHER route - vendor or
+        -- Auction House. "No known merchants" items (sellPrice 0, like
+        -- crafting-bundle crates and some BoP-adjacent world drops) used to
+        -- be skipped entirely here even when Auctionator/Auctioneer showed
+        -- real AH market data for them - vendoring isn't the only way an
+        -- item can be worth flagging.
         if itemClassID == QUEST_ITEM_CLASS_ID then return end
-        if not sellPrice or sellPrice <= 0 then return end
+        local hasVendorValue = sellPrice and sellPrice > 0
+        local marketPrice = AHQuickShared.GetMarketPrice and AHQuickShared.GetMarketPrice(link, itemID)
+        local hasMarketValue = marketPrice and marketPrice > 0
+        if not hasVendorValue and not hasMarketValue then return end
         AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key, link, itemID, sellPrice)
     end
+end
+
+-- Real body, assigned now that OnTooltipItem exists above for it to call
+-- back into. One reusable watcher frame - re-registering/reassigning its
+-- handler on each call is fine, since only whichever item is CURRENTLY
+-- under the cursor when the data lands actually matters (the GameTooltip/
+-- link check below discards a stale callback for an item the player has
+-- since moved on from).
+local itemInfoWatcher
+RetryOnItemInfoReceived = function(itemID)
+    if not itemInfoWatcher then
+        itemInfoWatcher = CreateFrame("Frame")
+    end
+    itemInfoWatcher:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+    itemInfoWatcher:SetScript("OnEvent", function(self, event, receivedID, success)
+        if receivedID ~= itemID then return end
+        self:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
+        if success and GameTooltip:IsShown() then
+            local _, curLink = GameTooltip:GetItem()
+            if curLink and GetItemIDFromLink(curLink) == itemID then
+                OnTooltipItem(GameTooltip)
+            end
+        end
+    end)
 end
 
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then

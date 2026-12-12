@@ -1769,6 +1769,43 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     class wand/bow/gun/thrown weapon into the same "suggest vendoring/
     auctioning it" path a stat downgrade already takes, instead of
     silently concluding it's fine to keep.
+- **v2.43: non-gear items with no vendor value but real Auction House
+  value weren't getting a suggestion at all - the user wants a suggestion
+  for anything sellable OR auctionable, not just vendor-sellable.**
+  Reported with a screenshot of "Waylaid Crate: Apprentice Fabrics" (a
+  crafting-bundle item, "Sold by no known merchants" so `sellPrice` from
+  `GetItemInfo` is 0) where Auctionator itself showed real market data
+  (seen 267 times, ~1g56s) and suggested auctioning it, but AH
+  QuickSuggest showed nothing. Root cause: the non-gear path in
+  `OnTooltipItem` gated the whole suggestion on `sellPrice > 0` alone -
+  an item nobody buys could still be worth a lot on the Auction House,
+  and the vendor price was never the only signal that should matter here.
+  - Fix: the non-gear gate now also checks `AHQuickShared.GetMarketPrice`
+    (the same live/scanned AH price `EvaluateSuggestion` already reads) -
+    either a positive vendor price OR a positive market price is now
+    enough to show a suggestion. `EvaluateSuggestion` already handled a
+    zero vendor price correctly with no change needed (comparing AH price
+    against 0 just always favors the Auction House, which is exactly
+    right when vendoring isn't even possible).
+  - Added a companion guard inside `AddSuggestionLine` itself (so it
+    protects the gear path too, not just this one call site): a soulbound
+    item with NO vendor value is now skipped entirely rather than showing
+    an empty "Suggestion: Vendor it" with no price - it genuinely can't be
+    vendored (no value) or auctioned (soulbound), so there's nothing
+    actionable to suggest.
+  - **Also added while investigating "some items still don't get a
+    suggestion"**: `GetItemInfo(link)` returns nothing at all for an item
+    whose data isn't cached yet (common for something not inspected this
+    session before) - previously this just silently gave up for that
+    hover, with nothing to re-trigger a suggestion once the data actually
+    arrived a moment later. `RetryOnItemInfoReceived(itemID)` (new,
+    forward-declared before `OnTooltipItem` - same scoping gotcha this
+    project has hit several times now, since `OnTooltipItem` needs to call
+    it before its real body exists further down the file) registers a
+    one-shot `GET_ITEM_INFO_RECEIVED` listener and re-runs
+    `OnTooltipItem(GameTooltip)` once the matching itemID's data lands -
+    but only if the tooltip is still showing that SAME item by then (the
+    player may have moved on to something else in the meantime).
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
