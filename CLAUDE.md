@@ -1246,6 +1246,40 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   chat-print messages elsewhere in that file already spell out the full
   context ("open a mailbox and use Fill Mail to attach it"), so only this
   one terse label needed it.
+- **v2.35: the suggestion row needed to visibly defer to an already-open
+  flag row, and stop looking like one.** Two related asks after v2.33
+  merged flagged/suggestion boxes together: (1) the suggestion row should
+  stay present but read as secondary once the item's already flagged
+  (either mail or vendor, including the grey-auto rule); (2) a vendor
+  SUGGESTION ("Suggestion: Vendor it") used the same orange as AH
+  QuickVendor's actual "Flagged for Vendor" row, so the two looked like the
+  same kind of claim at a glance.
+  - `Shared.AddBoxedTooltipLine` (`AHQuickShared.lua`) gained an optional
+    trailing `dim` boolean, threaded through `RenderBoxedTooltipLine` and
+    `AppendBoxedTooltipLine` into `StyleActionLine`/`StyleDiffLine`, which
+    now set a lower alpha (`DIM_ALPHA = 0.55`) on just that one row's text
+    (action line + diff label/value) via `FontString:SetTextColor`'s 4th
+    arg - the icon, the header, the border, and any other row already in
+    the box are untouched. `Shared.HasOpenBoxThisPass(tooltip)` exposes a
+    read-only accessor for the same `tooltip.AHQuickBoxPassActive` the pass
+    system already tracked internally, letting a module ask "did someone
+    else already open a box on this tooltip this pass?" before adding its
+    own entry - this is the correct signal to dim on (not re-deriving
+    "flagged" from `IsItemFlagged`, which, as v2.33's bug showed, misses
+    AH QuickVendor's grey-auto rule entirely).
+  - `AHQuickSuggest.lua`'s `AddSuggestionLine` calls
+    `AHQuickShared.HasOpenBoxThisPass(tooltip)` first thing (before adding
+    its own entry, which would otherwise flip that flag on and give a false
+    read), passes the result as `dim` to all three of its own
+    `AddBoxedTooltipLine` calls, and now always passes the `"auction"`
+    preset (blue) for every suggestion variant, including "Suggestion:
+    Vendor it" - a new `SUGGESTION_PRESET` local makes this one easy to
+    keep consistent. Blue now means "this is a suggestion" regardless of
+    which action it's suggesting; the icon (coin vs. gavel) still shows
+    which action that is. Border color for a suggestion-only box (nothing
+    else merged in) is blue too now, as a direct consequence of
+    `RenderBoxedTooltipLine` fixing the border to whichever entry opened
+    the box.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

@@ -458,7 +458,23 @@ local function EvaluateSuggestion(link, itemID, vendorPrice)
     }
 end
 
+-- Suggestions always use the "auction" preset's blue, whether they're
+-- suggesting to vendor or to auction - the user asked for this explicitly:
+-- a vendor SUGGESTION in the same orange as AH QuickVendor's actual
+-- "Flagged for Vendor" row made the two look like the same kind of thing
+-- at a glance. Blue now means "this is a suggestion" regardless of which
+-- action it's suggesting; the icon (coin vs. gavel) still shows which
+-- action that is.
+local SUGGESTION_PRESET = "auction"
+
 local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPrice)
+    -- Read BEFORE adding our own entry - whether a "Flagged for..." box
+    -- already opened this pass (see Shared.HasOpenBoxThisPass) tells us to
+    -- dim our own row rather than compete with it for visual weight, per
+    -- the user's ask to keep the suggestion present but visibly secondary
+    -- once the item's already flagged for mail/vendor.
+    local dim = AHQuickShared.HasOpenBoxThisPass(tooltip)
+
     if isSoulbound then
         -- No Auction House alternative to compare against for a soulbound
         -- item, so no diff - but still worth showing the vendor price
@@ -466,17 +482,17 @@ local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPr
         -- leaving the box with no value at all.
         local value = (sellPrice and sellPrice > 0) and
             { label = "Vendor Price:", text = FormatMoneyAbs(sellPrice) } or nil
-        AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Misc_Coin_02",
-            ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""), value)
+        AHQuickShared.AddBoxedTooltipLine(tooltip, SUGGESTION_PRESET, "Interface\\Icons\\INV_Misc_Coin_02",
+            ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""), value, dim)
         return
     end
 
     local preferVendor, diff = EvaluateSuggestion(link, itemID, sellPrice)
     if preferVendor then
-        AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Misc_Coin_02",
-            ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""), diff)
+        AHQuickShared.AddBoxedTooltipLine(tooltip, SUGGESTION_PRESET, "Interface\\Icons\\INV_Misc_Coin_02",
+            ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""), diff, dim)
     else
-        AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Suggestion: Auction House", diff)
+        AHQuickShared.AddBoxedTooltipLine(tooltip, SUGGESTION_PRESET, "Interface\\Icons\\INV_Misc_Gavel_01", "Suggestion: Auction House", diff, dim)
     end
 end
 

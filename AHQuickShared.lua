@@ -747,15 +747,31 @@ end
 -- tooltip lines. `preset` colors this specific row - when multiple
 -- entries share one box (see AppendBoxedTooltipLine), each row keeps its
 -- own preset's color even though the box's border follows only the first.
-local function StyleActionLine(actionFS, preset)
+--
+-- `dim`, when true, fades this one row's text (not the icon, not the
+-- box/border, not any other row) via alpha rather than recoloring it -
+-- used by AH QuickSuggest to still show its suggestion when an item is
+-- already flagged for mail/vendor (see Shared.HasOpenBoxThisPass below),
+-- just visibly secondary to whichever "Flagged for..." row already
+-- answered the question.
+local DIM_ALPHA = 0.55
+
+local function StyleActionLine(actionFS, preset, dim)
     if not actionFS then return end
     actionFS:SetFont("Fonts\\FRIZQT__.TTF", 11, "OUTLINE")
-    actionFS:SetTextColor(preset.r, preset.g, preset.b)
+    actionFS:SetTextColor(preset.r, preset.g, preset.b, dim and DIM_ALPHA or 1)
 end
 
-local function StyleDiffLine(diffLeftFS, diffRightFS)
-    if diffLeftFS then diffLeftFS:SetFont("Fonts\\FRIZQT__.TTF", 10) end
-    if diffRightFS then diffRightFS:SetFont("Fonts\\FRIZQT__.TTF", 10, "OUTLINE") end
+local function StyleDiffLine(diffLeftFS, diffRightFS, vr, vg, vb, dim)
+    local alpha = dim and DIM_ALPHA or 1
+    if diffLeftFS then
+        diffLeftFS:SetFont("Fonts\\FRIZQT__.TTF", 10)
+        diffLeftFS:SetTextColor(0.8, 0.8, 0.8, alpha)
+    end
+    if diffRightFS then
+        diffRightFS:SetFont("Fonts\\FRIZQT__.TTF", 10, "OUTLINE")
+        diffRightFS:SetTextColor(vr, vg, vb, alpha)
+    end
 end
 
 -- Measures and (re)positions the single shared background/border for the
@@ -826,17 +842,17 @@ local function UpdateBoxFrame(tooltip, headerFS)
     Edge("AHQuickBoxEdgeRight", "TOPRIGHT", "BOTTOMRIGHT", 1, nil)
 end
 
-local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
+local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff, dim)
     tooltip:AddLine(" ")
     local headerIdx = tooltip:NumLines() + 1
     tooltip:AddLine(BRAND_HEADER, BRAND_R, BRAND_G, BRAND_B)
     local actionIdx = tooltip:NumLines() + 1
     tooltip:AddLine(("|T%s:12:12:0:0|t %s"):format(icon, text))
 
-    local diffIdx
+    local diffIdx, vr, vg, vb
     if diff and diff.label and diff.text then
         diffIdx = tooltip:NumLines() + 1
-        local vr, vg, vb = DiffValueColor(diff)
+        vr, vg, vb = DiffValueColor(diff)
         tooltip:AddDoubleLine(diff.label, diff.text, 0.8, 0.8, 0.8, vr, vg, vb)
     end
 
@@ -845,8 +861,8 @@ local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
     local diffLeftFS = diffIdx and _G[tooltip:GetName() .. "TextLeft" .. diffIdx]
     local diffRightFS = diffIdx and _G[tooltip:GetName() .. "TextRight" .. diffIdx]
     if headerFS then headerFS:SetFont("Fonts\\FRIZQT__.TTF", 10) end
-    StyleActionLine(actionFS, preset)
-    StyleDiffLine(diffLeftFS, diffRightFS)
+    StyleActionLine(actionFS, preset, dim)
+    StyleDiffLine(diffLeftFS, diffRightFS, vr, vg, vb, dim)
 
     tooltip:Show() -- finalize layout (width/height) now that the font is set
 
@@ -863,22 +879,22 @@ end
 -- new, taller content. This is what lets e.g. AH QuickVendor's "Flagged
 -- for Vendor" and AH QuickSuggest's "Suggestion: ..." show in one box
 -- instead of two competing ones when both apply to the same item.
-local function AppendBoxedTooltipLine(tooltip, preset, icon, text, diff)
+local function AppendBoxedTooltipLine(tooltip, preset, icon, text, diff, dim)
     local actionIdx = tooltip:NumLines() + 1
     tooltip:AddLine(("|T%s:12:12:0:0|t %s"):format(icon, text))
 
-    local diffIdx
+    local diffIdx, vr, vg, vb
     if diff and diff.label and diff.text then
         diffIdx = tooltip:NumLines() + 1
-        local vr, vg, vb = DiffValueColor(diff)
+        vr, vg, vb = DiffValueColor(diff)
         tooltip:AddDoubleLine(diff.label, diff.text, 0.8, 0.8, 0.8, vr, vg, vb)
     end
 
     local actionFS = _G[tooltip:GetName() .. "TextLeft" .. actionIdx]
     local diffLeftFS = diffIdx and _G[tooltip:GetName() .. "TextLeft" .. diffIdx]
     local diffRightFS = diffIdx and _G[tooltip:GetName() .. "TextRight" .. diffIdx]
-    StyleActionLine(actionFS, preset)
-    StyleDiffLine(diffLeftFS, diffRightFS)
+    StyleActionLine(actionFS, preset, dim)
+    StyleDiffLine(diffLeftFS, diffRightFS, vr, vg, vb, dim)
 
     tooltip:Show() -- finalize layout again now that this row's font is set
 
@@ -960,7 +976,20 @@ GameTooltip:HookScript("OnTooltipCleared", function(tooltip)
     tooltip.AHQuickBoxPassActive = nil
 end)
 
-function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
+-- True if some other module already opened a box on this tooltip THIS SAME
+-- refresh pass (see the pass-tracking hook above) - read-only, meant for a
+-- module (AH QuickSuggest) that wants to know, before adding its OWN entry,
+-- whether it's about to join an existing box rather than open a fresh one,
+-- so it can style its own row as secondary (`dim`, below) instead of
+-- stealing visual weight from whichever flag got there first.
+function Shared.HasOpenBoxThisPass(tooltip)
+    return tooltip.AHQuickBoxPassActive == true
+end
+
+-- `dim`, optional: fades just this entry's own text (see StyleActionLine/
+-- StyleDiffLine above) - does not affect the header, border, or any other
+-- entry already in the box.
+function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff, dim)
     local preset = BOX_PRESETS[presetName]
     if not preset then return end
 
@@ -968,10 +997,10 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     tooltip.AHQuickBoxLink = link -- read by hidePoller below
 
     if tooltip.AHQuickBoxPassActive and tooltip.AHQuickBoxHeaderFS then
-        AppendBoxedTooltipLine(tooltip, preset, icon, text, diff)
+        AppendBoxedTooltipLine(tooltip, preset, icon, text, diff, dim)
     else
         tooltip.AHQuickBoxPassActive = true
-        RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
+        RenderBoxedTooltipLine(tooltip, preset, icon, text, diff, dim)
     end
 end
 
