@@ -1122,6 +1122,25 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   now reflects this same fee-aware comparison rather than the diff's raw
   sign, so the coloring always agrees with whichever suggestion is actually
   shown.
+- **v2.31: the user pinned down v2.30's remaining flicker precisely -
+  present on wide tooltips, absent on narrow ones.** That correlation
+  pointed straight at the one piece of deferred/next-frame logic v2.30
+  still had: a `C_Timer.After(0, ...)` touch-up in `AddBoxedTooltipLine`
+  that widened `tooltip.AHQuickBoxBG` a frame later if the tooltip's width
+  had grown since our own synchronous render (kept from v2.28, for the
+  rare case another addon's postcall appends wider content after ours). A
+  wider tooltip generally means more addons contributing content, so its
+  width is more likely to still be settling slightly between back-to-back
+  rebuilds - meaning that touch-up actually fired and visibly nudged the
+  border width on a regular, repeating basis specifically on busy/wide
+  tooltips, which is exactly the flicker pattern reported. Removed it
+  entirely, along with the now-unused `DeferToNextFrame` helper and
+  `tooltip.AHQuickBoxWidth` tracking field - the box's width is now purely
+  whatever `tooltip:GetWidth()` already is at the moment of its one
+  synchronous render, with nothing left to revisit it a frame later. Trades
+  away that rare width-lag edge case entirely in exchange for there being
+  no deferred logic left anywhere in this box's rendering path that could
+  still be the source of a flicker.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

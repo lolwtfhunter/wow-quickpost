@@ -806,7 +806,6 @@ local function RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
         bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -6, 3)
         bg:SetSize(width, height)
         bg:Show()
-        tooltip.AHQuickBoxWidth = width
 
         local function Edge(key, point1, point2, w, h)
             local edge = tooltip[key]
@@ -868,22 +867,19 @@ end
 -- frame regardless of whether anything else re-fires afterward. This
 -- gives up strictly guaranteed last-place/full-final-width positioning -
 -- some other addon's postcall could in principle still run after ours and
--- append wider content - but that's a minor, rare cosmetic gap (corrected
--- below by `AHQuickBoxWidthFix`, a cheap next-frame width-only touch-up
--- that *only* resizes the already-visible background texture, never
--- touches any line/text), not a flicker or a blank box.
-local function DeferToNextFrame(fn)
-    if C_Timer and C_Timer.After then
-        C_Timer.After(0, fn)
-        return
-    end
-    local frame = CreateFrame("Frame")
-    frame:SetScript("OnUpdate", function(self)
-        self:SetScript("OnUpdate", nil)
-        fn()
-    end)
-end
-
+-- append wider content - but that's a minor, rare cosmetic gap, not a
+-- flicker or a blank box.
+--
+-- v2.30 briefly corrected that rare width gap with a `C_Timer.After(0,
+-- ...)` next-frame touch-up, but the user reported the flicker was now
+-- tied to tooltip WIDTH specifically - present on wide tooltips (more
+-- addons' content, so the tooltip's width hadn't always finished settling
+-- between rebuilds), absent on narrow ones. That touch-up was the one
+-- remaining piece of deferred/next-frame logic left touching anything
+-- visual, and removing it is what finally stopped it: the box's width is
+-- now purely whatever `tooltip:GetWidth()` already is at the moment of our
+-- own synchronous render, full stop - no later correction pass to ever
+-- visibly nudge it again.
 function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     local preset = BOX_PRESETS[presetName]
     if not preset then return end
@@ -891,19 +887,6 @@ function Shared.AddBoxedTooltipLine(tooltip, presetName, icon, text, diff)
     local _, link = tooltip:GetItem()
     tooltip.AHQuickBoxLink = link -- read by hidePoller below
     RenderBoxedTooltipLine(tooltip, preset, icon, text, diff)
-
-    DeferToNextFrame(function()
-        if not tooltip:IsShown() then return end
-        local _, currentLink = tooltip:GetItem()
-        if currentLink ~= link then return end
-        local bg = tooltip.AHQuickBoxBG
-        if not bg then return end
-        local finalWidth = (tooltip:GetWidth() or 200) - 16
-        if finalWidth > (tooltip.AHQuickBoxWidth or 0) + 0.5 then
-            bg:SetWidth(finalWidth) -- every border edge is anchored to bg's own corners, so they stretch with it
-            tooltip.AHQuickBoxWidth = finalWidth
-        end
-    end)
 end
 
 -- Polls a few times a second (not once per tooltip rebuild, see above) -
