@@ -1378,6 +1378,97 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     height nested scroll box, so it doesn't need the height to track the
     flagged count). New slash commands: `/qp window`, `/qp autowindow
     on|off`, `/qp flagged`, `/qp clearflags`.
+- **v2.37: the Flagged for Auction window wasn't showing items the user
+  had flagged - because v2.36's single new "auction" category was never
+  going to overlap with the pre-existing "mail" category the user had
+  actually been pressing HOME to set.** The user's own framing of the fix
+  reshaped the whole flagging model: by default there should be ONE
+  flagging hotkey (not two separate "mail" and "auction" ones), and an
+  opt-in "Granular Mail/Auction Keybinds" setting should be the thing that
+  reveals a second, third key for people who want Mail-only vs
+  Auction-only control. This is NOT a "mode switch" that changes what an
+  existing category means - it's a third, independent, always-active flag
+  category:
+  - **`"mailauction"`** (new) - the combined flag, storage `p.flaggedCombined`
+    added to `AHQuickMailDB`'s per-profile table (owned by AH QuickMail
+    since it already has the long-standing default keybind - HOME). This is
+    what `AHQuickMail_ToggleFlagHoveredKey` (HOME, unchanged binding) now
+    writes to by default - a behavior change from "mail-only" to "combined",
+    acceptable only because this whole feature is unreleased (never
+    tagged/pushed) so there are no real users with existing mail flags to
+    disrupt.
+  - **`"mail"`** (existing storage/name, unchanged) - now specifically
+    Mail-ONLY, a granular-only concept. Its own hotkey
+    (`AHQuickMail_ToggleMailOnlyFlagHoveredKey`, action
+    `AHQUICKMAIL_TOGGLEFLAG_MAILONLY`, default PAGEDOWN) is NOT auto-bound
+    at login - only the first time granular mode is turned on
+    (`AHQuickShared.OnGranularModeChanged`), so by default there's exactly
+    one flagging hotkey total, not three.
+  - **`"auction"`** (existing storage/name from v2.36, unchanged) - now
+    specifically Auction-ONLY, also granular-only. Its hotkey
+    (`AHQUICKPOST_TOGGLEFLAG`, PAGEUP) is likewise no longer auto-bound at
+    login, only when granular mode turns on.
+  - **The Flagged for Auction window's filter is a fixed, unconditional
+    union** (per the user's own explicit spec) - `mailauction ∪ auction`,
+    excluding mail-only and vendor - NOT something that changes based on
+    the granular setting. `AHQuickPost.lua`'s `FindFlaggedStacks` (and its
+    options-panel count) now check `IsFlaggedForWindow`, which ORs its own
+    `db.flagged` ("auction") with `AHQuickShared.IsItemFlagged("mailauction",
+    itemID)` (cross-file read of AH QuickMail's combined table). AH
+    QuickMail's own mailbox-attach flow (`FindFlaggedStacks` there) is the
+    symmetric union the other way - `mailauction ∪ mail` - via its own
+    `IsFlagged`, so a combined-flagged item mails AND shows in the Auction
+    window, while a Mail-only or Auction-only item shows in exactly one.
+  - **Avoiding duplicate tooltip boxes for the same combined flag**: AH
+    QuickPost's own tooltip box/bag overlay (blue dot) now check
+    `IsAuctionOnlyFlagged` (its own category alone, NOT the union) rather
+    than the union check used for the window - otherwise a combined-flagged
+    item would get BOTH AH QuickMail's "Flagged for Mail/Auction" box AND
+    AH QuickPost's own "Flagged for Auction House" box per the v2.33
+    box-merge system, duplicating the same information. AH QuickMail's own
+    tooltip text now branches on `IsCombinedFlagged` vs `IsMailOnlyFlagged`
+    ("Flagged for Mail/Auction" vs "Flagged for Mail Only"); its bag overlay
+    (gold dot) still uses the union `IsFlagged`, since there's no competing
+    box/overlay from AH QuickPost for the combined case to collide with.
+  - **Generic cross-category helpers added to `AHQuickShared.lua`**:
+    `Shared.GetFlaggedTable(name)` and `Shared.CountFlagged(name)`, so a
+    module can read another module's registered category's table/count
+    without that module exposing its own bespoke accessor - used by AH
+    QuickPost to read AH QuickMail's `"mailauction"` table, and by both
+    modules' `CountFlagged()` to sum across categories.
+  - **The granular toggle itself**: `AHQuickShared.IsGranularMailAuction`/
+    `SetGranularMailAuction`/`OnGranularModeChanged`, backed by
+    `AHQuickProfilesDB.granularMailAuction` (account-wide, not per-profile -
+    a workflow/UI preference, not item data). `SetGranularMailAuction`
+    fires registered listeners so AH QuickMail's own granular keybind
+    section and AH QuickPost's `EnsureAuctionOnlyKeyBound` both react live.
+    AH QuickMail's Options panel owns the actual ON/OFF button (next to the
+    combined key row) since granular mode's OTHER new key (Mail-only) lives
+    there too; AH QuickPost's panel just explains in a help line that its
+    own Auction-only key needs granular mode on, over in AH QuickMail's
+    panel, to be useful.
+  - **Granular section show/hide in AH QuickMail's Options panel**: rather
+    than have the Mail-only key row's own frames know about the separator
+    below them, an invisible 1x1 anchor frame (`keySectionEnd`) gets
+    `ClearAllPoints`/re-`SetPoint`-ed in `RefreshGranularSection` to sit
+    right after whichever row (`granularHelp` when off, `mailOnlyKeyHelp`
+    when on) is currently the last visible one; `keySep` stays anchored to
+    `keySectionEnd` permanently and never needs to know which state it's
+    in. `SetContentHeight` bumped 480 -> 620 to fit the granular rows when
+    shown (a fixed constant either way, same as before - the flagged-items
+    list below is its own fixed-height nested scroll box regardless).
+  - **A forward-declaration scoping gotcha hit twice while wiring this up**:
+    a `local function Foo()` declared later in a file is NOT visible to a
+    closure written earlier in the same file, even though that closure only
+    RUNS later (Lua resolves locals lexically at the point they're written,
+    not at call time) - `RefreshGranularSection` (defined before
+    `UpdateContentHeight` used to be) and the granular-mode-changed
+    callbacks in `AHQuickPost.lua` (defined before `RefreshFlaggedWindow`
+    used to be) both silently no-op'd this way until fixed by either
+    forward-declaring the target as a plain `local` first and assigning it
+    with `Name = function() ... end` later (no `local` on the later line),
+    or simply moving the closure's definition to after its target already
+    exists.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

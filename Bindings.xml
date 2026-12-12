@@ -8,6 +8,9 @@
     <Binding name="AHQUICKMAIL_TOGGLEFLAG" header="BINDING_HEADER_AHQUICKMAIL">
         AHQuickMail_ToggleFlagHoveredKey()
     </Binding>
+    <Binding name="AHQUICKMAIL_TOGGLEFLAG_MAILONLY" header="BINDING_HEADER_AHQUICKMAIL">
+        AHQuickMail_ToggleMailOnlyFlagHoveredKey()
+    </Binding>
     <Binding name="AHQUICKVENDOR_TOGGLEFLAG" header="BINDING_HEADER_AHQUICKVENDOR">
         AHQuickVendor_ToggleFlagHoveredKey()
     </Binding>

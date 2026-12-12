@@ -653,6 +653,48 @@ function Shared.SetItemFlag(name, itemID, value)
     if entry.onChanged then pcall(entry.onChanged, itemID, value and true or false) end
 end
 
+-- Generic read access to a registered category's table/count, for modules
+-- that need to look at (not set) another module's flagged items - e.g. AH
+-- QuickPost's Flagged for Auction window, which needs to show items
+-- flagged under the combined "mailauction" category too, not just its own
+-- "auction" one.
+function Shared.GetFlaggedTable(name)
+    local entry = flagCategories[name]
+    return entry and entry.getFlagged() or {}
+end
+
+function Shared.CountFlagged(name)
+    local n = 0
+    for _ in pairs(Shared.GetFlaggedTable(name)) do n = n + 1 end
+    return n
+end
+
+-- ---------------------------------------------------------------------------
+-- Granular Mail/Auction keybinds: by default there's a single combined
+-- "Mail/Auction" flag/keybind (category "mailauction", owned by AH
+-- QuickMail since it already has the long-standing default key) that both
+-- AH QuickMail's mailbox flow and AH QuickPost's Flagged for Auction window
+-- read from. Turning this on reveals two separate keybinds/categories
+-- ("mail" and "auction") for users who want to flag something for ONLY
+-- mailing or ONLY direct AH posting. This is account-wide (not per-profile)
+-- since it's a UI/workflow preference, not item data.
+-- ---------------------------------------------------------------------------
+local granularListeners = {}
+
+function Shared.IsGranularMailAuction()
+    return AHQuickProfilesDB.granularMailAuction and true or false
+end
+
+function Shared.OnGranularModeChanged(fn)
+    table.insert(granularListeners, fn)
+end
+
+function Shared.SetGranularMailAuction(value)
+    value = value and true or false
+    AHQuickProfilesDB.granularMailAuction = value
+    for _, fn in ipairs(granularListeners) do pcall(fn, value) end
+end
+
 -- ---------------------------------------------------------------------------
 -- A bold, boxed tooltip line, shared by every module that appends its own
 -- status/suggestion line to an item's tooltip (AH QuickMail's "Flagged for

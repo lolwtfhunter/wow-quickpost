@@ -52,6 +52,7 @@ local function EnsureProfile(name)
         -- auto-wipe" requirement.
         p.flagged = AHQuickMailCharDB.flagged
     end
+    p.flaggedCombined = p.flaggedCombined or {}
     return p
 end
 
@@ -166,13 +167,28 @@ end
 -- "mail all my Linen Cloth" stays true across sessions until you toggle it
 -- off again with the same key.
 -- ---------------------------------------------------------------------------
+-- Three ways an item can relate to mailing: flagged Mail-only (granular,
+-- "mail" category, this table), flagged for the combined Mail/Auction flag
+-- (the default single hotkey, "mailauction" category, below), or flagged
+-- Auction-only (AH QuickPost's own "auction" category - never shows here).
+-- IsFlagged is the union AH QuickMail itself cares about: anything this
+-- module's own mailbox/overlay/tooltip code should treat as "mail this".
+local function IsMailOnlyFlagged(itemID)
+    return itemID and db.flagged[itemID] and true or false
+end
+
+local function IsCombinedFlagged(itemID)
+    return itemID and db.flaggedCombined[itemID] and true or false
+end
+
 local function IsFlagged(itemID)
-    return itemID and db.flagged[itemID]
+    return itemID and (db.flagged[itemID] or db.flaggedCombined[itemID]) and true or false
 end
 
 local function CountFlagged()
     local n = 0
     for _ in pairs(db.flagged) do n = n + 1 end
+    for _ in pairs(db.flaggedCombined) do n = n + 1 end
     return n
 end
 
@@ -246,6 +262,18 @@ AHQuickShared.RegisterFlagCategory("mail", function() return db.flagged end, fun
     if RefreshPanel then RefreshPanel() end
 end)
 
+-- The combined Mail/Auction category - the default single flagging key
+-- (see AHQuickMail_ToggleFlagHoveredKey below). Stored here (not in AH
+-- QuickPost.lua) since this is the module with the long-standing default
+-- keybind, but read cross-file by AH QuickPost's Flagged for Auction
+-- window via AHQuickShared.IsItemFlagged("mailauction", ...)/GetFlaggedTable.
+AHQuickShared.RegisterFlagCategory("mailauction", function() return db.flaggedCombined end, function(itemID, isFlaggedNow)
+    ForceContainerRefresh()
+    if AHQuickMail_RefreshPanel then AHQuickMail_RefreshPanel() end
+    if RefreshPanel then RefreshPanel() end
+    if AHQuickPost_RefreshFlaggedWindow then AHQuickPost_RefreshFlaggedWindow() end
+end)
+
 -- Tooltip annotation - works regardless of which bag addon is in use, since
 -- it hangs off Blizzard's shared GameTooltip rather than any specific bag
 -- frame. Uses AHQuickShared.AddBoxedTooltipLine so this reads consistently
@@ -255,8 +283,10 @@ local function OnTooltipItem(tooltip)
     local _, link = tooltip:GetItem()
     if not link then return end
     local itemID = GetItemIDFromLink(link)
-    if IsFlagged(itemID) then
-        AHQuickShared.AddBoxedTooltipLine(tooltip, "mail", "Interface\\Icons\\INV_Letter_15", "Flagged for Mail (Auction/Alt)")
+    if IsCombinedFlagged(itemID) then
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "mail", "Interface\\Icons\\INV_Letter_15", "Flagged for Mail/Auction")
+    elseif IsMailOnlyFlagged(itemID) then
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "mail", "Interface\\Icons\\INV_Letter_15", "Flagged for Mail Only")
     end
 end
 
@@ -272,33 +302,62 @@ end
 -- Toggle flag keybind (default HOME - works anywhere, not just at a
 -- mailbox, since flagging usually happens while out gathering).
 -- ---------------------------------------------------------------------------
-function AHQuickMail_ToggleFlagHoveredKey()
+-- Shared boilerplate for both toggle keys below: resolve the hovered
+-- item, or bail out with a chat warning.
+local function GetHoveredItem()
     if not (GameTooltip and GameTooltip:IsShown()) then
         print(WARN .. "Hover an item first, then press this key.")
-        return
+        return nil
     end
     local _, link = GameTooltip:GetItem()
     if not link then
         print(WARN .. "No item under your cursor.")
-        return
+        return nil
     end
     local itemID = GetItemIDFromLink(link)
     if not itemID then
         print(ERR .. "Couldn't identify that item.")
-        return
+        return nil
     end
+    return itemID, link
+end
 
-    if IsFlagged(itemID) then
+-- Default/primary key (HOME) - flags for the COMBINED Mail/Auction
+-- category by default, so the same flag feeds both AH QuickMail's mailbox
+-- flow and AH QuickPost's Flagged for Auction window. Enabling "Granular
+-- Mail/Auction Keybinds" (this module's Options panel) doesn't change
+-- what THIS key does - it only reveals two additional, more specific keys.
+function AHQuickMail_ToggleFlagHoveredKey()
+    local itemID, link = GetHoveredItem()
+    if not itemID then return end
+
+    if IsCombinedFlagged(itemID) then
+        AHQuickShared.SetItemFlag("mailauction", itemID, false)
+        print(PREFIX .. ("Unflagged %s."):format(link))
+    else
+        AHQuickShared.SetItemFlag("mailauction", itemID, true)
+        print(PREFIX .. ("Flagged %s for Mail/Auction - mail it from a mailbox with Fill Mail, or post it directly from AH QuickPost's Flagged for Auction window."):format(link))
+    end
+end
+
+-- Granular-only key: flags Mail-ONLY, which does NOT show up in AH
+-- QuickPost's Flagged for Auction window (unlike the combined flag above).
+function AHQuickMail_ToggleMailOnlyFlagHoveredKey()
+    local itemID, link = GetHoveredItem()
+    if not itemID then return end
+
+    if IsMailOnlyFlagged(itemID) then
         AHQuickShared.SetItemFlag("mail", itemID, false)
         print(PREFIX .. ("Unflagged %s."):format(link))
     else
         AHQuickShared.SetItemFlag("mail", itemID, true)
-        print(PREFIX .. ("Flagged %s - open a mailbox and use Fill Mail to attach it."):format(link))
+        print(PREFIX .. ("Flagged %s for Mail only - open a mailbox and use Fill Mail to attach it. Won't show in AH QuickPost's Flagged for Auction window."):format(link))
     end
 end
 
 BINDING_HEADER_AHQUICKMAIL = "AH QuickMail"
-BINDING_NAME_AHQUICKMAIL_TOGGLEFLAG = "Toggle Mail Flag on Hovered Item"
+BINDING_NAME_AHQUICKMAIL_TOGGLEFLAG = "Toggle Mail/Auction Flag on Hovered Item (combined, default)"
+BINDING_NAME_AHQUICKMAIL_TOGGLEFLAG_MAILONLY = "Toggle Mail-Only Flag on Hovered Item (granular)"
 
 local bindLoader = CreateFrame("Frame")
 bindLoader:RegisterEvent("PLAYER_LOGIN")
@@ -308,8 +367,26 @@ bindLoader:SetScript("OnEvent", function()
     if not GetBindingKey("AHQUICKMAIL_TOGGLEFLAG") then
         SetBinding("HOME", "AHQUICKMAIL_TOGGLEFLAG")
         SaveBindings(GetCurrentBindingSet())
-        print(PREFIX .. "Keybind set: hover any item and press HOME to flag/unflag it for mailing. Change it anytime under Key Bindings > AH QuickMail, or this addon's Options panel.")
+        print(PREFIX .. "Keybind set: hover any item and press HOME to flag/unflag it for Mail/Auction. Change it anytime under Key Bindings > AH QuickMail, or this addon's Options panel.")
     end
+end)
+
+-- The granular Mail-only key isn't auto-bound at login - it only gets a
+-- default binding the first time "Granular Mail/Auction Keybinds" is
+-- turned on (see the options panel below), so by default there's exactly
+-- one flagging hotkey, not three.
+local function EnsureMailOnlyKeyBound()
+    if not GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY") then
+        SetBinding("PAGEDOWN", "AHQUICKMAIL_TOGGLEFLAG_MAILONLY")
+        SaveBindings(GetCurrentBindingSet())
+        print(PREFIX .. "Keybind set: hover any item and press PAGEDOWN to flag/unflag it for Mail only. Change it anytime under Key Bindings > AH QuickMail.")
+    end
+end
+
+AHQuickShared.OnGranularModeChanged(function(isGranular)
+    if isGranular then EnsureMailOnlyKeyBound() end
+    if RefreshPanel then RefreshPanel() end
+    if AHQuickPost_RefreshPanel then AHQuickPost_RefreshPanel() end
 end)
 
 -- ---------------------------------------------------------------------------
@@ -508,6 +585,10 @@ local function BuildOptionsPanel()
     -- scrollable content frame, not outerPanel itself - see
     -- AHQuickShared.CreateScrollableContent's comment for why.
     local panel, SetContentHeight, bottomBar = AHQuickShared.CreateScrollableContent(outerPanel)
+    -- Forward-declared: assigned (not `local function`) further down, but
+    -- RefreshGranularSection above that point needs to call it too, when
+    -- the granular rows show/hide.
+    local UpdateContentHeight
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 16, -16)
@@ -517,7 +598,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Hover any item, anywhere, and press the key below to flag or unflag it for mailing. At a mailbox, open the Send Mail tab and use the Fill Mail panel to attach all flagged items to your default recipient.")
+    subtitle:SetText("Hover any item, anywhere, and press the key below to flag or unflag it for Mail/Auction. At a mailbox, open the Send Mail tab and use the Fill Mail panel to attach all flagged items to your default recipient; at the Auction House, flagged items also show up in AH QuickPost's Flagged for Auction window.")
 
     -- Profiles: shared dropdown/buttons, same profile selectable from AH
     -- QuickPost's and AH QuickVendor's panels too - see AHQuickShared.lua.
@@ -529,7 +610,7 @@ local function BuildOptionsPanel()
 
     local keyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     keyLabel:SetPoint("TOPLEFT", profileSep, "BOTTOMLEFT", 0, -16)
-    keyLabel:SetText("Flag key:")
+    keyLabel:SetText("Mail/Auction flag key (default):")
 
     local keyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     keyButton:SetSize(160, 24)
@@ -603,9 +684,133 @@ local function BuildOptionsPanel()
     keyHelp:SetPoint("TOPLEFT", keyLabel, "BOTTOMLEFT", 0, -4)
     keyHelp:SetWidth(520)
     keyHelp:SetJustifyH("LEFT")
-    keyHelp:SetText("Works anywhere, not just at a mailbox - flag items as you loot or gather them.")
+    keyHelp:SetText("Works anywhere, not just at a mailbox. Flags the item for BOTH mailing (Fill Mail below) AND AH QuickPost's Flagged for Auction window - this is the key most people want.")
 
-    local keySep = AddSeparator(panel, keyHelp)
+    -- Granular mode: off by default (a single combined flagging key).
+    -- Turning it on reveals a separate Mail-only key below (an Auction-only
+    -- key lives in AH QuickPost's own panel, since that's the module that
+    -- owns it) - the combined key above keeps working exactly the same
+    -- either way.
+    local granularButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    granularButton:SetSize(220, 24)
+    granularButton:SetPoint("TOPLEFT", keyHelp, "BOTTOMLEFT", 0, -12)
+
+    local granularHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    granularHelp:SetPoint("TOPLEFT", granularButton, "BOTTOMLEFT", 0, -4)
+    granularHelp:SetWidth(520)
+    granularHelp:SetJustifyH("LEFT")
+    granularHelp:SetText("When on, lets you bind separate keys for Mail-only and Auction-only flags, for finer control than the single combined key above.")
+
+    local mailOnlyKeyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    mailOnlyKeyLabel:SetPoint("TOPLEFT", granularHelp, "BOTTOMLEFT", 0, -16)
+    mailOnlyKeyLabel:SetText("Mail-only flag key (granular):")
+
+    local mailOnlyKeyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    mailOnlyKeyButton:SetSize(160, 24)
+    mailOnlyKeyButton:SetPoint("LEFT", mailOnlyKeyLabel, "RIGHT", 12, 0)
+    mailOnlyKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")))
+
+    local mailOnlyCaptureFrame = CreateFrame("Frame", nil, panel)
+    mailOnlyCaptureFrame:Hide()
+    mailOnlyCaptureFrame:EnableKeyboard(true)
+    mailOnlyCaptureFrame:EnableMouse(true)
+    mailOnlyCaptureFrame:SetPropagateKeyboardInput(false)
+
+    local function StopMailOnlyCapture()
+        mailOnlyCaptureFrame:Hide()
+        mailOnlyKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")))
+    end
+
+    local function ApplyMailOnlyKey(key)
+        local existing = GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")
+        if existing then
+            SetBinding(existing, nil)
+        end
+        SetBinding(key, "AHQUICKMAIL_TOGGLEFLAG_MAILONLY")
+        SaveBindings(GetCurrentBindingSet())
+        StopMailOnlyCapture()
+    end
+
+    mailOnlyKeyButton:SetScript("OnClick", function()
+        mailOnlyKeyButton:SetText("Press a key...")
+        mailOnlyCaptureFrame:Show()
+    end)
+
+    mailOnlyCaptureFrame:SetScript("OnKeyDown", function(self, key)
+        if key == "ESCAPE" then
+            StopMailOnlyCapture()
+            return
+        end
+        if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL"
+            or key == "LALT" or key == "RALT" or key == "UNKNOWN" then
+            return
+        end
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyMailOnlyKey(prefix .. key)
+    end)
+
+    mailOnlyCaptureFrame:SetScript("OnMouseDown", function(self, button)
+        local prefix = ""
+        if IsControlKeyDown() then prefix = prefix .. "CTRL-" end
+        if IsAltKeyDown() then prefix = prefix .. "ALT-" end
+        if IsShiftKeyDown() then prefix = prefix .. "SHIFT-" end
+        ApplyMailOnlyKey(prefix .. button)
+    end)
+
+    local mailOnlyClearButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    mailOnlyClearButton:SetSize(70, 24)
+    mailOnlyClearButton:SetPoint("LEFT", mailOnlyKeyButton, "RIGHT", 8, 0)
+    mailOnlyClearButton:SetText("Clear")
+    mailOnlyClearButton:SetScript("OnClick", function()
+        local existing = GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")
+        if existing then
+            SetBinding(existing, nil)
+            SaveBindings(GetCurrentBindingSet())
+        end
+        StopMailOnlyCapture()
+    end)
+
+    local mailOnlyKeyHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    mailOnlyKeyHelp:SetPoint("TOPLEFT", mailOnlyKeyLabel, "BOTTOMLEFT", 0, -4)
+    mailOnlyKeyHelp:SetWidth(520)
+    mailOnlyKeyHelp:SetJustifyH("LEFT")
+    mailOnlyKeyHelp:SetText("Flags for mailing only - won't appear in AH QuickPost's Flagged for Auction window. The matching Auction-only key lives in AH QuickPost's own Options panel.")
+
+    -- Invisible anchor, repositioned (not the granular rows' own anchors)
+    -- so keySep always ends up right after whichever of keyHelp/granular-
+    -- Help/mailOnlyKeyHelp is currently the last visible row, without the
+    -- granular rows needing to know about keySep themselves.
+    local keySectionEnd = CreateFrame("Frame", nil, panel)
+    keySectionEnd:SetSize(1, 1)
+
+    local keySep = AddSeparator(panel, keySectionEnd, 0)
+
+    local function RefreshGranularSection()
+        local on = AHQuickShared.IsGranularMailAuction()
+        mailOnlyKeyLabel:SetShown(on)
+        mailOnlyKeyButton:SetShown(on)
+        mailOnlyClearButton:SetShown(on)
+        mailOnlyKeyHelp:SetShown(on)
+        if on then
+            mailOnlyKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG_MAILONLY")))
+        end
+        granularButton:SetText(on and "Granular Keybinds: ON" or "Granular Keybinds: OFF")
+        keySectionEnd:ClearAllPoints()
+        if on then
+            keySectionEnd:SetPoint("TOPLEFT", mailOnlyKeyHelp, "BOTTOMLEFT", 0, 0)
+        else
+            keySectionEnd:SetPoint("TOPLEFT", granularHelp, "BOTTOMLEFT", 0, 0)
+        end
+        if UpdateContentHeight then UpdateContentHeight() end
+    end
+
+    granularButton:SetScript("OnClick", function()
+        AHQuickShared.SetGranularMailAuction(not AHQuickShared.IsGranularMailAuction())
+        RefreshGranularSection()
+    end)
 
     -- Default recipient
     local recipientLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -695,11 +900,12 @@ local function BuildOptionsPanel()
         button2 = "Cancel",
         OnAccept = function()
             wipe(db.flagged)
+            wipe(db.flaggedCombined)
             ForceContainerRefresh()
             flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
             if AHQuickMail_RefreshPanel then AHQuickMail_RefreshPanel() end
             if RefreshFlaggedList then RefreshFlaggedList() end
-            print(PREFIX .. "Cleared all mail flags for this profile.")
+            print(PREFIX .. "Cleared all mail flags (mail-only and combined) for this profile.")
         end,
         timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
     }
@@ -720,8 +926,8 @@ local function BuildOptionsPanel()
     -- list itself now lives in its own fixed-height nested scroll box (see
     -- AHQuickShared.BuildFlaggedItemsSection), so this no longer needs to
     -- grow with the flagged count like it used to.
-    local CONTENT_HEIGHT = 480
-    local function UpdateContentHeight()
+    local CONTENT_HEIGHT = 620 -- tall enough for the granular keybind rows too, when shown
+    UpdateContentHeight = function()
         SetContentHeight(CONTENT_HEIGHT)
     end
 
@@ -767,6 +973,7 @@ local function BuildOptionsPanel()
     local function RefreshAll()
         RefreshProfiles()
         keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKMAIL_TOGGLEFLAG")))
+        RefreshGranularSection()
         recipientBox:SetText(db.recipient or "")
         flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
         RefreshFlaggedList()
@@ -774,6 +981,7 @@ local function BuildOptionsPanel()
     end
     outerPanel:SetScript("OnShow", RefreshAll)
     RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile
+    RefreshGranularSection()
     UpdateContentHeight()
 
     if Settings and Settings.RegisterCanvasLayoutSubcategory and AHQuickPost_OptionsCategory then
@@ -826,14 +1034,30 @@ SlashCmdList["AHQUICKMAIL"] = function(msg)
 
     elseif cmd == "clear" then
         wipe(db.flagged)
+        wipe(db.flaggedCombined)
         ForceContainerRefresh()
         if AHQuickMail_RefreshPanel then AHQuickMail_RefreshPanel() end
-        print(PREFIX .. "Cleared all mail flags for profile '" .. AHQuickShared.GetActiveProfileName() .. "'.")
+        print(PREFIX .. "Cleared all mail flags (mail-only and combined) for profile '" .. AHQuickShared.GetActiveProfileName() .. "'.")
 
     elseif cmd == "flagged" then
         print(PREFIX .. CountFlagged() .. " item(s) flagged for mailing (profile '" .. AHQuickShared.GetActiveProfileName() .. "').")
         for itemID in pairs(db.flagged) do
-            print(PREFIX .. "  flagged itemID: " .. tostring(itemID))
+            print(PREFIX .. "  flagged itemID (mail-only): " .. tostring(itemID))
+        end
+        for itemID in pairs(db.flaggedCombined) do
+            print(PREFIX .. "  flagged itemID (combined Mail/Auction): " .. tostring(itemID))
+        end
+
+    elseif cmd == "granular" then
+        local sub = (msg or ""):match("^%S*%s*(%S*)"):lower()
+        if sub == "on" then
+            AHQuickShared.SetGranularMailAuction(true)
+            print(PREFIX .. "Granular Mail/Auction keybinds enabled.")
+        elseif sub == "off" then
+            AHQuickShared.SetGranularMailAuction(false)
+            print(PREFIX .. "Granular Mail/Auction keybinds disabled.")
+        else
+            print(PREFIX .. "Granular Mail/Auction keybinds: " .. (AHQuickShared.IsGranularMailAuction() and "ON" or "OFF") .. " (/qm granular on|off to change)")
         end
 
     elseif cmd == "debug" then
@@ -894,8 +1118,8 @@ SlashCmdList["AHQUICKMAIL"] = function(msg)
         AHQuickMail_OpenOptions()
 
     else
-        print(PREFIX .. "Commands: /qm fill | clear | flagged | debug | profile [...] | options")
-        print(PREFIX .. "Hover any item and press your flag keybind (default HOME) to flag/unflag it for mailing.")
+        print(PREFIX .. "Commands: /qm fill | clear | flagged | granular [on|off] | debug | profile [...] | options")
+        print(PREFIX .. "Hover any item and press your flag keybind (default HOME) to flag it for Mail/Auction - mail it here, or post it from AH QuickPost's Flagged for Auction window. /qm granular on reveals separate Mail-only/Auction-only keys.")
         print(PREFIX .. "/qm profile lets you create/switch/delete profiles and assign one to any character, even ones not logged in.")
     end
 end

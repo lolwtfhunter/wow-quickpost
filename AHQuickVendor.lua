@@ -172,11 +172,10 @@ end
 
 -- True if itemID currently counts as flagged to vendor, whether that's an
 -- explicit flag (db.flagged) or the automatic grey-quality rule - the
--- grey rule defers to an explicit mail OR auction flag (never auto-vendor
--- something the user mailed or flagged for the Auction House instead -
--- AH QuickPost's own "auction" category, added alongside its Flagged for
--- Auction window) and to a per-item exclusion the user set via
--- AHQuickVendor_ToggleFlagHoveredKey.
+-- grey rule defers to an explicit mail-only, Auction-only, OR combined
+-- Mail/Auction flag (never auto-vendor something the user mailed or
+-- flagged for the Auction House instead) and to a per-item exclusion the
+-- user set via AHQuickVendor_ToggleFlagHoveredKey.
 local function IsFlagged(itemID)
     if not itemID then return false end
     if db.flagged[itemID] then return true end
@@ -184,6 +183,7 @@ local function IsFlagged(itemID)
     if db.greyExcluded[itemID] then return false end
     if AHQuickShared.IsItemFlagged("mail", itemID) then return false end
     if AHQuickShared.IsItemFlagged("auction", itemID) then return false end
+    if AHQuickShared.IsItemFlagged("mailauction", itemID) then return false end
     return IsGreyQuality(itemID)
 end
 
@@ -324,7 +324,8 @@ function AHQuickVendor_ToggleFlagHoveredKey()
     -- of it.
     if db.autoFlagGrey and IsGreyQuality(itemID)
         and not AHQuickShared.IsItemFlagged("mail", itemID)
-        and not AHQuickShared.IsItemFlagged("auction", itemID) then
+        and not AHQuickShared.IsItemFlagged("auction", itemID)
+        and not AHQuickShared.IsItemFlagged("mailauction", itemID) then
         if db.greyExcluded[itemID] then
             db.greyExcluded[itemID] = nil
             ForceContainerRefresh()

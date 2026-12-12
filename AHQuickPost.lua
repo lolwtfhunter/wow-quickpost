@@ -653,7 +653,7 @@ end
 -- ---------------------------------------------------------------------------
 BINDING_HEADER_AHQUICKPOST = "AH QuickPost"
 BINDING_NAME_AHQUICKPOST_POST = "Post Hovered Item"
-BINDING_NAME_AHQUICKPOST_TOGGLEFLAG = "Toggle Auction Flag on Hovered Item"
+BINDING_NAME_AHQUICKPOST_TOGGLEFLAG = "Toggle Auction-Only Flag on Hovered Item (granular)"
 
 -- Auto-assign a default key the first time this addon ever runs, so it works
 -- immediately without a trip to Key Bindings.
@@ -667,12 +667,19 @@ bindLoader:SetScript("OnEvent", function()
         SaveBindings(GetCurrentBindingSet())
         print(PREFIX .. "Keybind set: hover an item at the Auction House and press END to post it. Change it anytime under Key Bindings > AH QuickPost, or this addon's Options panel.")
     end
+    -- The granular Auction-only flag key is NOT auto-bound here - by
+    -- default there's a single combined Mail/Auction flagging hotkey (AH
+    -- QuickMail's HOME key). This one only gets a default binding the
+    -- first time "Granular Mail/Auction Keybinds" is turned on, below.
+end)
+
+local function EnsureAuctionOnlyKeyBound()
     if not GetBindingKey("AHQUICKPOST_TOGGLEFLAG") then
         SetBinding("PAGEUP", "AHQUICKPOST_TOGGLEFLAG")
         SaveBindings(GetCurrentBindingSet())
-        print(PREFIX .. "Keybind set: hover any item and press PAGEUP to flag/unflag it for the Auction House. Change it anytime under Key Bindings > AH QuickPost.")
+        print(PREFIX .. "Keybind set: hover any item and press PAGEUP to flag/unflag it for the Auction House ONLY. Change it anytime under Key Bindings > AH QuickPost.")
     end
-end)
+end
 
 -- ---------------------------------------------------------------------------
 -- Flagged for Auction: flag items anywhere (itemID-based, same reasoning as
@@ -683,14 +690,24 @@ end)
 -- "vendor" categories, so an item is never flagged in more than one of the
 -- three at once.
 -- ---------------------------------------------------------------------------
-local function IsFlagged(itemID)
+-- Own category only ("auction", the granular Auction-only flag) - used for
+-- THIS module's own tooltip box/bag overlay, so an item flagged via the
+-- combined Mail/Auction key doesn't get two competing boxes/overlays (AH
+-- QuickMail's own tooltip/overlay already covers the combined case).
+local function IsAuctionOnlyFlagged(itemID)
     return itemID and db.flagged[itemID] and true or false
 end
 
+-- Union of "auction" (this module's own) and "mailauction" (AH QuickMail's
+-- combined flag) - what actually belongs in the Flagged for Auction window
+-- and its options-panel count/list. Deliberately excludes AH QuickMail's
+-- Mail-only category and AH QuickVendor's "vendor" category.
+local function IsFlaggedForWindow(itemID)
+    return itemID and (db.flagged[itemID] or AHQuickShared.IsItemFlagged("mailauction", itemID)) and true or false
+end
+
 local function CountFlagged()
-    local n = 0
-    for _ in pairs(db.flagged) do n = n + 1 end
-    return n
+    return AHQuickShared.CountFlagged("auction") + AHQuickShared.CountFlagged("mailauction")
 end
 
 -- Best-effort visual overlay on default container item buttons, same
@@ -719,7 +736,7 @@ local function UpdateButtonOverlay(button)
     if not (ok and bag and slot) then return end
     local itemID = GetSlotInfo(bag, slot)
     local tex = GetOverlay(button)
-    if IsFlagged(itemID) then
+    if IsAuctionOnlyFlagged(itemID) then
         tex:Show()
     else
         tex:Hide()
@@ -751,6 +768,15 @@ AHQuickShared.RegisterFlagCategory("auction", function() return db.flagged end, 
     if RefreshPanel then RefreshPanel() end
 end)
 
+-- Granular mode toggling can change which items belong in the window
+-- (reading "mailauction" too, once on) and whether the Auction-only key
+-- has a default binding yet - see EnsureAuctionOnlyKeyBound above.
+AHQuickShared.OnGranularModeChanged(function(isGranular)
+    if isGranular then EnsureAuctionOnlyKeyBound() end
+    if RefreshFlaggedWindow then RefreshFlaggedWindow() end
+    if RefreshPanel then RefreshPanel() end
+end)
+
 -- Tooltip annotation - same boxed-line system AH QuickMail's "Flagged for
 -- Mail" and AH QuickVendor's "Flagged for Vendor" use, so all three read as
 -- one consistent family (and merge into one box with AH QuickSuggest's own
@@ -759,8 +785,8 @@ local function OnFlaggedTooltipItem(tooltip)
     local _, link = tooltip:GetItem()
     if not link then return end
     local itemID = GetItemIDFromLink(link)
-    if IsFlagged(itemID) then
-        AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Flagged for Auction House")
+    if IsAuctionOnlyFlagged(itemID) then
+        AHQuickShared.AddBoxedTooltipLine(tooltip, "auction", "Interface\\Icons\\INV_Misc_Gavel_01", "Flagged for Auction House Only")
     end
 end
 
@@ -792,12 +818,12 @@ function AHQuickPost_ToggleFlagHoveredKey()
         return
     end
 
-    if IsFlagged(itemID) then
+    if IsAuctionOnlyFlagged(itemID) then
         AHQuickShared.SetItemFlag("auction", itemID, false)
         print(PREFIX .. ("Unflagged %s."):format(link))
     else
         AHQuickShared.SetItemFlag("auction", itemID, true)
-        print(PREFIX .. ("Flagged %s for the Auction House - open the Auction House to post it from the Flagged for Auction window, or hover it and press your post key."):format(link))
+        print(PREFIX .. ("Flagged %s for the Auction House ONLY (granular) - open the Auction House to post it from the Flagged for Auction window, or hover it and press your post key."):format(link))
     end
 end
 
@@ -818,7 +844,7 @@ local function FindFlaggedStacks()
         if numSlots then
             for slot = 1, numSlots do
                 local itemID, count, link = GetSlotInfo(bag, slot)
-                if IsFlagged(itemID) then
+                if IsFlaggedForWindow(itemID) then
                     table.insert(stacks, { bag = bag, slot = slot, itemID = itemID, count = count, link = link })
                 end
             end
@@ -963,6 +989,19 @@ RefreshFlaggedWindow = function()
         newIndex = 1
     end
     SelectIndex(newIndex)
+end
+
+-- Exposed globally so AH QuickMail.lua's "mailauction" category can
+-- refresh this window/panel too, without creating a code dependency the
+-- other direction (AH QuickMail never calls into AHQuickPost.lua's own
+-- locals - just these two guarded entry points, same spirit as
+-- AHQuickMail_RefreshPanel being called from AHQuickVendor.lua).
+function AHQuickPost_RefreshFlaggedWindow()
+    if RefreshFlaggedWindow then RefreshFlaggedWindow() end
+end
+
+function AHQuickPost_RefreshPanel()
+    if RefreshPanel then RefreshPanel() end
 end
 
 local function PostSelectedEntry()
@@ -1445,9 +1484,15 @@ local function BuildOptionsPanel()
     -- Flagged for Auction: flag key, auto-show toggle, manual show button,
     -- and the flagged-items list itself (same shared component AH
     -- QuickMail's/QuickVendor's own panels use).
+    local flagKeyNote = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    flagKeyNote:SetPoint("TOPLEFT", undercutSep, "BOTTOMLEFT", 0, -16)
+    flagKeyNote:SetWidth(520)
+    flagKeyNote:SetJustifyH("LEFT")
+    flagKeyNote:SetText("By default, flag items for this window using AH QuickMail's combined Mail/Auction key (HOME) - see its Options panel. The key below is an additional, granular Auction-ONLY flag (off/unbound by default); enable \"Granular Mail/Auction Keybinds\" in AH QuickMail's panel to use it.")
+
     local flagKeyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    flagKeyLabel:SetPoint("TOPLEFT", undercutSep, "BOTTOMLEFT", 0, -16)
-    flagKeyLabel:SetText("Auction flag key:")
+    flagKeyLabel:SetPoint("TOPLEFT", flagKeyNote, "BOTTOMLEFT", 0, -10)
+    flagKeyLabel:SetText("Auction-only flag key (granular):")
 
     local flagKeyButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     flagKeyButton:SetSize(160, 24)
@@ -1516,7 +1561,7 @@ local function BuildOptionsPanel()
     end)
 
     local flagKeyHelp = AddHelpText(panel, flagKeyLabel,
-        "Works anywhere, not just at the Auction House - flag items as you loot/craft them, then post them all from the Flagged for Auction window below.",
+        "Works anywhere, not just at the Auction House. Either key - this one or AH QuickMail's combined key - adds the item to the Flagged for Auction window below.",
         flagKeyButton)
 
     local flagKeySep = AddSeparator(panel, flagKeyHelp)
@@ -1548,38 +1593,38 @@ local function BuildOptionsPanel()
 
     local flaggedLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     flaggedLabel:SetPoint("TOPLEFT", showNowHelp, "BOTTOMLEFT", 0, -16)
-    flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+    flaggedLabel:SetText(("Items in the Flagged for Auction window (this profile): %d"):format(CountFlagged()))
 
     local clearAllFlagsButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    clearAllFlagsButton:SetSize(120, 24)
+    clearAllFlagsButton:SetSize(150, 24)
     clearAllFlagsButton:SetPoint("LEFT", flaggedLabel, "RIGHT", 12, 0)
-    clearAllFlagsButton:SetText("Clear All Flags")
+    clearAllFlagsButton:SetText("Clear Auction-Only Flags")
 
     local RefreshFlaggedList -- assigned just below; referenced by the confirm dialog
 
     StaticPopupDialogs["AHQUICKPOST_CLEAR_FLAGS"] = {
-        text = "Clear all %d flagged auction item(s) for profile '%s'? This affects every character on that profile.",
+        text = "Clear all %d Auction-ONLY flagged item(s) for profile '%s'? This does not clear AH QuickMail's combined Mail/Auction flags - use its own Clear All Flags for those. Affects every character on that profile.",
         button1 = "Clear",
         button2 = "Cancel",
         OnAccept = function()
             wipe(db.flagged)
             ForceContainerRefresh()
             if RefreshFlaggedWindow then RefreshFlaggedWindow() end
-            flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+            flaggedLabel:SetText(("Items in the Flagged for Auction window (this profile): %d"):format(CountFlagged()))
             if RefreshFlaggedList then RefreshFlaggedList() end
-            print(PREFIX .. "Cleared all Auction flags for this profile.")
+            print(PREFIX .. "Cleared all Auction-only flags for this profile.")
         end,
         timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
     }
     clearAllFlagsButton:SetScript("OnClick", function()
-        StaticPopup_Show("AHQUICKPOST_CLEAR_FLAGS", CountFlagged(), AHQuickShared.GetActiveProfileName())
+        StaticPopup_Show("AHQUICKPOST_CLEAR_FLAGS", AHQuickShared.CountFlagged("auction"), AHQuickShared.GetActiveProfileName())
     end)
 
     local flaggedHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     flaggedHelp:SetPoint("TOPLEFT", flaggedLabel, "BOTTOMLEFT", 0, -10)
     flaggedHelp:SetWidth(520)
     flaggedHelp:SetJustifyH("LEFT")
-    flaggedHelp:SetText("Flags belong to this profile, not any one character - every character on it shares the exact same flagged list, which persists across sessions and reloads/updates until you (or Clear All Flags) remove something.")
+    flaggedHelp:SetText("Includes items flagged via either key (combined or Auction-only). Flags belong to this profile, not any one character - they persist across sessions and reloads/updates until removed.")
 
     local flaggedListBottom
     flaggedListBottom, RefreshFlaggedList = AHQuickShared.BuildFlaggedItemsSection(panel, flaggedHelp, {
@@ -1634,7 +1679,7 @@ local function BuildOptionsPanel()
         RefreshReagent()
         flagKeyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKPOST_TOGGLEFLAG")))
         RefreshAutoShowButton()
-        flaggedLabel:SetText(("Flagged items (this profile): %d"):format(CountFlagged()))
+        flaggedLabel:SetText(("Items in the Flagged for Auction window (this profile): %d"):format(CountFlagged()))
         RefreshFlaggedList()
     end
     outerPanel:SetScript("OnShow", RefreshAll)
@@ -1642,9 +1687,9 @@ local function BuildOptionsPanel()
 
     -- The flagged-items list below lives in its own fixed-height nested
     -- scroll box (see AHQuickShared.BuildFlaggedItemsSection), so this
-    -- still doesn't need to grow with the flagged count - just bumped up
-    -- from 900 to fit the new Flagged for Auction controls above it.
-    SetContentHeight(1200)
+    -- still doesn't need to grow with the flagged count - bumped up again
+    -- to fit the new granular-keybind explanation line above the key row.
+    SetContentHeight(1260)
 
     if Settings and Settings.RegisterCanvasLayoutCategory then
         local category = Settings.RegisterCanvasLayoutCategory(outerPanel, outerPanel.name)
@@ -1738,12 +1783,15 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
         ForceContainerRefresh()
         if RefreshFlaggedWindow then RefreshFlaggedWindow() end
         if RefreshPanel then RefreshPanel() end
-        print(PREFIX .. "Cleared all Auction flags for profile '" .. AHQuickShared.GetActiveProfileName() .. "'.")
+        print(PREFIX .. "Cleared all Auction-only flags for profile '" .. AHQuickShared.GetActiveProfileName() .. "'. (Use /qm clear for AH QuickMail's combined Mail/Auction flags.)")
 
     elseif cmd == "flagged" then
-        print(PREFIX .. CountFlagged() .. " item(s) flagged for Auction (profile '" .. AHQuickShared.GetActiveProfileName() .. "').")
+        print(PREFIX .. CountFlagged() .. " item(s) in the Flagged for Auction window (profile '" .. AHQuickShared.GetActiveProfileName() .. "').")
         for itemID in pairs(db.flagged) do
-            print(PREFIX .. "  flagged itemID: " .. tostring(itemID))
+            print(PREFIX .. "  flagged itemID (Auction-only): " .. tostring(itemID))
+        end
+        for itemID in pairs(AHQuickShared.GetFlaggedTable("mailauction")) do
+            print(PREFIX .. "  flagged itemID (combined Mail/Auction): " .. tostring(itemID))
         end
 
     elseif cmd == "profile" then
@@ -1797,7 +1845,7 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
     else
         print(PREFIX .. "Commands: /qp post | duration <1-3> | durationboe <1-3|default> | durationreagent <1-3|default> | undercut <copper> | window | autowindow on|off | flagged | clearflags | profile [...] | options")
         print(PREFIX .. "Hover an item at the Auction House and press your keybind (default END) to post it.")
-        print(PREFIX .. "Hover any item anywhere and press your flag keybind (default PAGEUP) to flag/unflag it for the Auction House - post them all from the Flagged for Auction window.")
+        print(PREFIX .. "Flag items anywhere for this window using AH QuickMail's combined Mail/Auction key (default HOME) - post them all from the Flagged for Auction window. (/qp's own Auction-only key is a granular option - see AH QuickMail's Options panel.)")
         print(PREFIX .. "/qp profile lets you create/switch/delete profiles and assign one to any character, even ones not logged in.")
     end
 end
