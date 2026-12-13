@@ -73,19 +73,22 @@ standalone - no other addon required.
   confirmed gone from your bags, and auto-advances to the next flagged
   item. Turn auto-show off (or bring the window back up manually) with
   `/qp window` or in the Options panel.
-- **Bait listing detection** (stages 1-2 of an in-progress feature):
-  whenever an item's current Auction House listings are scanned - yours
-  or anyone else's search, not just this addon's own pricing scan - a
-  note appears in the Flagged for Auction window's details panel if that
-  item has a listing (or a few) priced suspiciously far below everything
-  else currently up for it, a real arbitrage opportunity worth buying
-  out. A second tab in that same window, **Bait Auctions**, lists every
-  item detected this way across the whole Auction House, even ones you
-  haven't flagged or don't own - fed by a **Bait Auction Watchlist**
-  (Options panel) that's scanned in the background round-robin while the
-  Auction House is open, plus whatever you browse/search manually either
-  way. Turn detection off entirely with `/qp bait off`. A one-click
-  buy-it-all button is still to come.
+- **Bait listing detection and buying**: whenever an item's current
+  Auction House listings are scanned - yours or anyone else's search, not
+  just this addon's own pricing scan - a note appears in the Flagged for
+  Auction window's details panel if that item has a listing (or a few)
+  priced suspiciously far below everything else currently up for it, a
+  real arbitrage opportunity worth buying out. A second tab in that same
+  window, **Bait Auctions**, lists every item detected this way across
+  the whole Auction House, even ones you haven't flagged or don't own -
+  fed by a **Bait Auction Watchlist** (Options panel) that's scanned in
+  the background round-robin while the Auction House is open, plus
+  whatever you browse/search manually either way. Each row's **Buy All**
+  button buys out every one of that item's detected bait listings at
+  once (commodities and individual item auctions both work), always
+  behind a confirmation popup showing the real total cost first - nothing
+  is ever bought without that confirmation. Turn detection off entirely
+  with `/qp bait off`.
 - **Mail/Auction Flagging**: one key (default `HOME`, AH QuickMail's) flags
   an item for both mailing and this window at once - the combination most
   people want. Turn on "Granular Mail/Auction Keybinds" (same Options

@@ -502,6 +502,166 @@ local function FormatMoney(copper)
 end
 
 -- ---------------------------------------------------------------------------
+-- Bait-listing buying (stage 3) - the first time this addon ever spends the
+-- player's gold automatically rather than just posting/selling/mailing
+-- their own items. Neither C_AuctionHouse.StartCommoditiesPurchase/
+-- ConfirmCommoditiesPurchase nor PlaceBid has been used by this addon
+-- before; both need real in-game testing before trusting them, same as
+-- everything else in this file, more so here.
+--
+-- Commodities and individual item auctions use genuinely different
+-- Blizzard APIs with different shapes, per the user's own answered design
+-- question that both should be supported from the start:
+-- - Commodities require a two-step purchase: StartCommoditiesPurchase
+--   requests a live quote (COMMODITY_PRICE_UPDATED), and only
+--   ConfirmCommoditiesPurchase actually spends anything. The confirmation
+--   popup here is shown AFTER that quote arrives, with the live
+--   server-quoted total - not our own (possibly stale) cached estimate -
+--   so what the player sees matches exactly what they're about to pay.
+-- - An individual item auction's buyoutAmount is already a known,
+--   server-returned value from the scan that detected it as bait, with no
+--   separate quote step in Blizzard's API - PlaceBid(auctionID, buyout)
+--   both bids and immediately wins at that price. The confirmation popup
+--   here uses the cached buyout price directly.
+-- Per the user's answered design questions: the Buy button always buys
+-- EVERY listing currently flagged as bait for that item (not just one),
+-- and ALWAYS shows a confirm-before-spending popup, with no additional
+-- spending cap beyond that popup.
+-- ---------------------------------------------------------------------------
+local RefreshBaitTab -- assigned by the Flagged window section much further down this file (its Bait Auctions tab); forward-declared here, earlier than usual, because the buying code right below needs to call it after a purchase completes
+local pendingCommodityPurchase -- { itemID, quantity } while StartCommoditiesPurchase's quote is in flight
+
+-- text is a single already-fully-formatted string (built by the caller),
+-- not a template with its own %s slots - StaticPopup_Show only ever
+-- forwards two text_arg substitutions, and these messages need more than
+-- two dynamic values. Matches the data-passing convention
+-- AHQuickShared.lua's own profile-popups already use: data is the 4th
+-- positional arg to StaticPopup_Show, read back as OnAccept's 2nd param.
+StaticPopupDialogs["AHQUICKPOST_CONFIRM_BAIT_BUY_COMMODITY"] = {
+    text = "%s",
+    button1 = "Buy",
+    button2 = "Cancel",
+    OnAccept = function(_, data)
+        local ok = pcall(C_AuctionHouse.ConfirmCommoditiesPurchase, data.itemID, data.quantity)
+        if not ok then
+            print(ERR .. "Failed to confirm the purchase - the quote may have expired, try again.")
+        end
+    end,
+    timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+}
+
+StaticPopupDialogs["AHQUICKPOST_CONFIRM_BAIT_BUY_ITEMS"] = {
+    text = "%s",
+    button1 = "Buy",
+    button2 = "Cancel",
+    OnAccept = function(_, data)
+        local successCount, failCount = 0, 0
+        for _, auctionID in ipairs(data.auctionIDs) do
+            local ok = pcall(C_AuctionHouse.PlaceBid, auctionID, data.unitPrice)
+            if ok then successCount = successCount + 1 else failCount = failCount + 1 end
+        end
+        print(PREFIX .. ("Bought out %d listing(s)%s of %s."):format(
+            successCount, failCount > 0 and (", " .. failCount .. " failed (likely already sold)") or "", data.name))
+    end,
+    timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+}
+
+-- Fired by the scanFrame event handler below once a commodity purchase's
+-- live quote arrives - only reacts to the one we're actually waiting on
+-- (matched by quantity), so a quote from some unrelated commodity search
+-- doesn't pop a confirmation for the wrong item.
+local function OnCommodityPriceUpdated(quantity, unitPrice, totalPrice)
+    local pending = pendingCommodityPurchase
+    if not pending or quantity ~= pending.quantity then return end
+    pendingCommodityPurchase = nil
+    local name = GetItemInfo(pending.itemID) or ("item " .. pending.itemID)
+    local msg = ("Buy %d x %s for a total of %s (%s each)?\n\nThis spends your gold immediately and cannot be undone."):format(
+        quantity, name, FormatMoney(totalPrice), FormatMoney(unitPrice))
+    StaticPopup_Show("AHQUICKPOST_CONFIRM_BAIT_BUY_COMMODITY", msg, nil, { itemID = pending.itemID, quantity = quantity })
+end
+
+-- Buys out every currently-detected bait listing for one item - called
+-- from the Bait Auctions tab's per-row Buy button. Re-reads GetBaitInfo
+-- fresh rather than trusting whatever the row last displayed, since the
+-- tab only refreshes every few seconds and the detection could have
+-- already cleared (someone else bought it, or prices moved) by the time
+-- the player actually clicks.
+local function BuyAllBaitListings(itemID)
+    local info = GetBaitInfo(itemID)
+    if not info then
+        print(ERR .. "That bait listing is no longer there - refreshing the list.")
+        if RefreshBaitTab then RefreshBaitTab() end
+        return
+    end
+
+    if info.isCommodity then
+        if not (C_AuctionHouse.StartCommoditiesPurchase and C_AuctionHouse.ConfirmCommoditiesPurchase) then
+            print(ERR .. "Buying commodities isn't supported by this client's Auction House API.")
+            return
+        end
+        local request = { itemID = itemID, quantity = info.cheapQty }
+        pendingCommodityPurchase = request
+        local ok = pcall(C_AuctionHouse.StartCommoditiesPurchase, itemID, info.cheapQty)
+        if not ok then
+            pendingCommodityPurchase = nil
+            print(ERR .. "Failed to start the purchase - try again from a fresh Auction House search.")
+        else
+            -- Defensive timeout - if the quote event never arrives (or
+            -- arrives in a shape OnCommodityPriceUpdated doesn't
+            -- recognize, since its exact signature is unverified on this
+            -- client), this clears the pending state instead of leaving
+            -- it stuck forever and silently blocking a later purchase of
+            -- the same quantity for a different item.
+            After(8, function()
+                if pendingCommodityPurchase == request then
+                    pendingCommodityPurchase = nil
+                    print(ERR .. "The purchase quote never arrived - try again.")
+                end
+            end)
+        end
+    else
+        if not C_AuctionHouse.PlaceBid then
+            print(ERR .. "Buying individual auctions isn't supported by this client's Auction House API.")
+            return
+        end
+        if not (info.auctionIDs and #info.auctionIDs > 0) then
+            print(ERR .. "No auction IDs cached for this item - try searching for it again first.")
+            return
+        end
+        local name = GetItemInfo(itemID) or ("item " .. itemID)
+        local total = info.cheapPrice * #info.auctionIDs
+        local msg = ("Buy %d listing(s) of %s for a total of %s (%s each)?\n\nThis spends your gold immediately and cannot be undone. Another buyer may already have taken one or more of these - any that fail are reported in chat."):format(
+            #info.auctionIDs, name, FormatMoney(total), FormatMoney(info.cheapPrice))
+        StaticPopup_Show("AHQUICKPOST_CONFIRM_BAIT_BUY_ITEMS", msg, nil, { auctionIDs = info.auctionIDs, unitPrice = info.cheapPrice, name = name })
+    end
+end
+
+-- A dedicated frame for the commodity-purchase events, rather than adding
+-- them to scanFrame above - scanFrame's own OnEvent handler is defined
+-- earlier in the file, before OnCommodityPriceUpdated exists yet, which
+-- would hit the exact forward-declaration lexical-scoping gotcha this
+-- project has documented several times already (see CLAUDE.md). A
+-- separate frame, created here after everything it calls already exists,
+-- sidesteps that entirely.
+if NewAH then
+    local purchaseEventFrame = CreateFrame("Frame")
+    purchaseEventFrame:RegisterEvent("COMMODITY_PRICE_UPDATED")
+    purchaseEventFrame:RegisterEvent("COMMODITY_PURCHASE_SUCCEEDED")
+    purchaseEventFrame:RegisterEvent("COMMODITY_PURCHASE_FAILED")
+    purchaseEventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
+        if event == "COMMODITY_PRICE_UPDATED" then
+            OnCommodityPriceUpdated(arg1, arg2, arg3)
+        elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
+            print(PREFIX .. "Commodity purchase completed.")
+            if RefreshBaitTab then RefreshBaitTab() end
+        elseif event == "COMMODITY_PURCHASE_FAILED" then
+            pendingCommodityPurchase = nil
+            print(ERR .. "Commodity purchase failed - the listing may already be gone, or the quote expired.")
+        end
+    end)
+end
+
+-- ---------------------------------------------------------------------------
 -- Pricing: Auctionator's last-scanned price first, Auctioneer's market value
 -- next, this addon's own live AH scan last (see above) - whichever is
 -- available returns a single per-unit copper price, which we then undercut.
@@ -932,7 +1092,6 @@ local function ForceContainerRefresh()
 end
 
 local RefreshFlaggedWindow -- assigned by the window section below; called whenever a flag changes so the list stays live
-local RefreshBaitTab -- assigned by the window section below; called whenever the bait cache or watchlist changes so the Bait Auctions tab stays live
 
 AHQuickShared.RegisterFlagCategory("auction", function() return db.flagged end, function(itemID, isFlaggedNow)
     ForceContainerRefresh()
@@ -1293,15 +1452,17 @@ local function ReselectAfter(prevBag, prevSlot, prevIndex)
     SelectIndex(newIndex)
 end
 
--- Bait Auctions tab (stage 2) - a separate, independent row pool/list from
--- the Flagged tab's own (GetRow/RebuildRows above), since the two tabs
--- show entirely different data shapes: live bag stacks you can select and
--- post, vs. a read-only snapshot of whatever baitCache currently holds
--- (fed by the watchlist scanner and passive browsing - see StartLiveScan's
--- callers). No per-item action here yet - stage 3 adds the actual Buy
--- button; this tab is purely "what's been detected so far."
+-- Bait Auctions tab (stages 2-3) - a separate, independent row pool/list
+-- from the Flagged tab's own (GetRow/RebuildRows above), since the two
+-- tabs show entirely different data shapes: live bag stacks you can
+-- select and post, vs. a read-only snapshot of whatever baitCache
+-- currently holds (fed by the watchlist scanner and passive browsing -
+-- see StartLiveScan's callers). Each row's own Buy button calls
+-- BuyAllBaitListings (defined far above, near the other purchase code),
+-- which re-reads GetBaitInfo fresh rather than trusting this row's
+-- possibly-stale display.
 local baitRowPool = {}
-local BAIT_ROW_HEIGHT = 40
+local BAIT_ROW_HEIGHT = 58
 
 local function GetBaitRow(i)
     local row = baitRowPool[i]
@@ -1312,7 +1473,7 @@ local function GetBaitRow(i)
 
     row.icon = row:CreateTexture(nil, "ARTWORK")
     row.icon:SetSize(28, 28)
-    row.icon:SetPoint("LEFT", 2, 0)
+    row.icon:SetPoint("TOPLEFT", 2, 0)
 
     row.text = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     row.text:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 6, -1)
@@ -1324,6 +1485,12 @@ local function GetBaitRow(i)
     row.priceText:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 6, 1)
     row.priceText:SetPoint("RIGHT", row, "RIGHT", -2, 0)
     row.priceText:SetJustifyH("LEFT")
+
+    row.buyButton = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.buyButton:SetSize(LIST_WIDTH - 2, 18)
+    row.buyButton:SetPoint("TOPLEFT", row.icon, "BOTTOMLEFT", 0, -6)
+    row.buyButton:SetText("Buy All (bait)")
+    row.buyButton:SetScript("OnClick", function(self) BuyAllBaitListings(self.itemID) end)
 
     baitRowPool[i] = row
     return row
@@ -1348,10 +1515,13 @@ RefreshBaitTab = function()
     local prevAnchor = flaggedWindow.baitListAnchor
     for i, e in ipairs(entries) do
         local row = GetBaitRow(i)
+        row.itemID = e.itemID
+        row.buyButton.itemID = e.itemID
         local name, _, _, _, _, _, _, _, _, texture = GetItemInfo(e.itemID)
+        local count = e.info.isCommodity and e.info.cheapQty or (e.info.auctionIDs and #e.info.auctionIDs or 1)
         row.icon:SetTexture(texture or 134400)
         row.text:SetText(name or ("item " .. e.itemID))
-        row.priceText:SetText(("%s each (normal ~%s)"):format(FormatMoney(e.info.cheapPrice), FormatMoney(e.info.normalPrice)))
+        row.priceText:SetText(("x%d at %s each (normal ~%s)"):format(count, FormatMoney(e.info.cheapPrice), FormatMoney(e.info.normalPrice)))
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", prevAnchor, "BOTTOMLEFT", 0, i == 1 and 0 or -2)
         row:Show()
@@ -1697,7 +1867,7 @@ local function CreateFlaggedWindow()
     local helpIconText = helpIcon:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     helpIconText:SetAllPoints()
     helpIconText:SetText("|cffffd200(?)|r")
-    local helpText = "Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. The panel below shows exactly what posting will do - edit the price or click the duration button to change either before you post. Posting advances the selection to the next flagged item automatically. If the selected item's own listings look suspiciously underpriced elsewhere on the Auction House, a note appears below the deposit line. The Bait Auctions tab above lists every item detected this way, even ones you haven't flagged - add items to the watchlist in Options, or just browse the Auction House normally, to feed it. /qp bait off turns detection off entirely."
+    local helpText = "Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. The panel below shows exactly what posting will do - edit the price or click the duration button to change either before you post. Posting advances the selection to the next flagged item automatically. If the selected item's own listings look suspiciously underpriced elsewhere on the Auction House, a note appears below the deposit line. The Bait Auctions tab above lists every item detected this way, even ones you haven't flagged - add items to the watchlist in Options, or just browse the Auction House normally, to feed it. Its Buy All button buys out every such listing at once, always with a confirmation popup showing the real cost first. /qp bait off turns detection off entirely."
     helpIcon:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(helpText, nil, nil, nil, nil, true)

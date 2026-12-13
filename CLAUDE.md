@@ -2049,6 +2049,83 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     purchase APIs (`C_AuctionHouse.StartCommoditiesPurchase`/
     `ConfirmCommoditiesPurchase`, `PlaceBid`) are still completely
     unused and unverified anywhere in this addon.
+- **v2.49: bait detection stage 3 - buying, the final stage.** Each row in
+  the Bait Auctions tab now has a "Buy All (bait)" button that buys out
+  every one of that item's detected bait listings - per the user's
+  already-answered design questions: all of them, not just the cheapest,
+  and always behind a confirmation popup showing the real cost, with no
+  additional spending cap beyond that popup. **This is the first time
+  this addon has ever spent the player's gold automatically** rather than
+  just posting/selling/mailing their own items - none of the APIs below
+  have been used by this project before, and none have been verified
+  against this private server; treat the first real in-game test of this
+  stage with real gold as the actual verification, not this writeup.
+  - **Commodities and individual item auctions need genuinely different
+    purchase flows**, both built out from the start per the user's
+    answered design question:
+    - **Commodities** (`C_AuctionHouse.StartCommoditiesPurchase`/
+      `ConfirmCommoditiesPurchase`) are a two-step API: `Start...`
+      requests a live quote, which arrives via `COMMODITY_PRICE_UPDATED`
+      - only then does the confirmation popup show, using THAT live
+        server-quoted total (not AH QuickPost's own possibly-stale cached
+        bait price), and only `Confirm...` actually spends anything.
+        `pendingCommodityPurchase` tracks the one in-flight request, matched
+        back to its quote by quantity (the assumed event signature,
+        `COMMODITY_PRICE_UPDATED(quantity, unitPrice, totalPrice)`, is
+        **unverified on this client** - if clicking Buy on a commodity
+        bait listing never shows the confirmation popup, checking this
+        event's actual argument order/count first is the right place to
+        start, before assuming something else is broken). If the event
+        never arrives, or arrives in a shape `OnCommodityPriceUpdated`
+        doesn't recognize, `pendingCommodityPurchase` could otherwise
+        stay stuck forever - an 8-second defensive timeout (`After(8,
+        ...)`, matched by request identity so a later, different
+        purchase doesn't get wrongly cleared) clears it and tells the
+        player to retry instead.
+    - **Individual item auctions** (`C_AuctionHouse.PlaceBid`) need no
+      separate quote step - the cached `buyoutAmount` from the scan that
+      flagged it as bait is already a known, authoritative, server-
+      returned value, and `PlaceBid(auctionID, buyout)` both bids and
+      wins immediately at that price. The confirmation popup shows
+      immediately using that cached price; accepting it calls `PlaceBid`
+      once per cached `auctionID` (collected back in stage 1's
+      `GetListingTiers`), reporting a success/fail count afterward since
+      another buyer may have already taken one mid-flight - each
+      `PlaceBid` call is wrapped in its own `pcall` for exactly that
+      reason, not because a Lua-level error is expected.
+  - **Why the confirmation dialogs build one fully-formatted string
+    instead of using `StaticPopupDialogs`' own `%s` template
+    substitution**: that substitution only ever forwards two `text_arg`
+    values (confirmed by every existing dialog in this project using at
+    most 2 `%s`/`%d` slots), but these messages need 3-4 dynamic values
+    (quantity, item name, total, unit price) - so `text = "%s"` with the
+    whole message pre-built via `string.format` in the calling code is
+    used instead, with the actual data (`itemID`/`quantity` or
+    `auctionIDs`/`unitPrice`/`name`) passed as the 4th positional arg to
+    `StaticPopup_Show`, read back as `OnAccept`'s 2nd parameter - the
+    same `data`-passing convention `AHQuickShared.lua`'s own profile
+    popups (New/Rename/Delete/Assign) already use, not a new pattern.
+  - **`RefreshBaitTab`'s forward declaration had to move much earlier in
+    the file than usual** (right before this buying section, not down
+    near `RefreshFlaggedWindow`'s own forward declaration) - the buying
+    code needs to call it (to refresh the tab after a purchase completes
+    or a stale bait entry turns out to be gone) from code that runs
+    lexically much earlier in the file than where it used to be declared,
+    which would otherwise hit the exact forward-declaration scoping
+    gotcha this project has documented several times already. The actual
+    assignment (`RefreshBaitTab = function() ... end`, inside the Flagged
+    window section) didn't move - only the empty declaration did.
+  - **The commodity-purchase events (`COMMODITY_PRICE_UPDATED`,
+    `COMMODITY_PURCHASE_SUCCEEDED`, `COMMODITY_PURCHASE_FAILED`) are
+    registered on a brand-new frame, not added to the existing
+    `scanFrame`** - `scanFrame`'s own `OnEvent` is defined earlier in the
+    file than `OnCommodityPriceUpdated`/`RefreshBaitTab` exist, so adding
+    a call to either there would hit the same scoping gotcha from a
+    different angle. A separate frame, created after everything it needs
+    already exists, sidesteps this entirely - same principle as the
+    `RefreshBaitTab` forward-declaration move above, different mechanism.
+  - Row height in the Bait Auctions tab grew 40 -> 58 to fit the new Buy
+    button below the icon/name/price text.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
