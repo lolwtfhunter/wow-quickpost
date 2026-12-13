@@ -41,6 +41,8 @@ local function EnsureProfile(name)
     -- ResolveDuration below.
     p.flagged = p.flagged or {} -- itemIDs flagged to post to the Auction House - see the Flagged for Auction window below
     p.autoShowFlaggedWindow = (p.autoShowFlaggedWindow == nil) and true or p.autoShowFlaggedWindow -- show that window automatically whenever the Auction House opens
+    p.baitDetectEnabled = (p.baitDetectEnabled == nil) and true or p.baitDetectEnabled -- opportunistically flag suspiciously underpriced AH listings - see the bait-detection section below
+    p.baitWatchlist = p.baitWatchlist or {} -- itemIDs to proactively scan for bait listings even when not flagged/owned - see the Bait Auctions tab
     return p
 end
 
@@ -265,6 +267,109 @@ local function GetCachedLivePrice(itemID)
     return nil
 end
 
+-- ---------------------------------------------------------------------------
+-- "Bait" listing detection: sometimes an item has one or two auctions priced
+-- far below everything else currently listed for it (a mispriced listing, an
+-- undercut war gone too far, etc.) - buying those up removes the lowball
+-- price and is a real arbitrage opportunity. Detection reuses the exact same
+-- search-result rows StartLiveScan already fetches for pricing below - that
+-- code only ever read row 1 and discarded the rest; this just also reads a
+-- few more rows from the SAME query instead of running a second scan.
+--
+-- This runs on EVERY commodity/item search-results event, not just ones this
+-- addon's own StartLiveScan requested (see the scanFrame handler below) - so
+-- it opportunistically catches whatever the player manually searches/browses
+-- in the Auction House's own UI too, at zero extra query cost, not just
+-- items flagged or in a watchlist.
+-- ---------------------------------------------------------------------------
+local baitCache = {}      -- [itemID] = { cheapPrice, cheapQty, auctionIDs, normalPrice, normalQty, isCommodity, time }
+local BAIT_CACHE_LIFETIME = 120  -- seconds, same as priceCache above
+local MAX_DEPTH_ROWS = 15        -- plenty to compare "cheapest tier vs. next tier" without reading the whole book
+local BAIT_PRICE_RATIO = 0.6     -- the cheapest tier must be at most 60% of the next tier's price (at least 40% cheaper) to count as suspicious
+local BAIT_QUANTITY_RATIO = 0.25 -- ...and the cheapest tier's quantity must be under 25% of the next tier's - "a small amount, notably lower, with more items at the next price" per how this was reported
+local BAIT_MIN_SAVINGS = 100     -- 1 silver per-unit floor - ignore trivially small absolute gaps even if the ratio looks dramatic (e.g. 1c vs 3c)
+
+-- Buckets raw search-result rows into price tiers - commodities already come
+-- back this way natively (one row per price, with its own quantity);
+-- individual item auctions are one auction per row, so those get bucketed by
+-- identical price here, collecting each auctionID for the eventual Buy
+-- button so it doesn't need to re-query to know what to buy.
+local function GetListingTiers(itemID, itemKey, isCommodity)
+    local tiers = {}
+    if isCommodity then
+        local total = C_AuctionHouse.GetCommoditySearchResultsQuantity(itemID) or 0
+        for i = 1, math.min(total, MAX_DEPTH_ROWS) do
+            local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
+            if r and r.unitPrice and r.unitPrice > 0 and r.quantity and r.quantity > 0 then
+                table.insert(tiers, { price = r.unitPrice, quantity = r.quantity })
+            end
+        end
+    else
+        local total = C_AuctionHouse.GetItemSearchResultsQuantity(itemKey) or 0
+        local byPrice, order = {}, {}
+        for i = 1, math.min(total, MAX_DEPTH_ROWS) do
+            local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+            local price = r and r.buyoutAmount and r.buyoutAmount > 0 and r.buyoutAmount or nil
+            if price then
+                local tier = byPrice[price]
+                if not tier then
+                    tier = { price = price, quantity = 0, auctionIDs = {} }
+                    byPrice[price] = tier
+                    table.insert(order, price)
+                end
+                tier.quantity = tier.quantity + (r.quantity or 1)
+                if r.auctionID then table.insert(tier.auctionIDs, r.auctionID) end
+            end
+        end
+        table.sort(order)
+        for _, price in ipairs(order) do table.insert(tiers, byPrice[price]) end
+    end
+    return tiers
+end
+
+-- Returns the detected (cheap, normal) tier pair, or nil if nothing looks
+-- suspicious - see the constants above for exactly what that means. The
+-- `cheap.price > normal.price` guard isn't just defensive: these rows come
+-- from whatever query produced them, which might not even be price-sorted
+-- (a passively-observed search from the player or another addon could be
+-- sorted by seller, level, time left, anything) - if row 1 isn't actually
+-- the cheapest, this just silently detects nothing rather than risking a
+-- false positive built on a wrong assumption about row order.
+local function DetectBaitTier(tiers)
+    if #tiers < 2 then return nil end -- no "next lowest" to compare against at all
+    local cheap, normal = tiers[1], tiers[2]
+    if cheap.price <= 0 or normal.price <= 0 then return nil end
+    if cheap.price > normal.price then return nil end
+    if (normal.price - cheap.price) < BAIT_MIN_SAVINGS then return nil end
+    if (cheap.price / normal.price) > BAIT_PRICE_RATIO then return nil end
+    if cheap.quantity >= normal.quantity then return nil end
+    if (cheap.quantity / normal.quantity) > BAIT_QUANTITY_RATIO then return nil end
+    return cheap, normal
+end
+
+local function UpdateBaitCache(itemID, itemKey, isCommodity)
+    local cheap, normal = DetectBaitTier(GetListingTiers(itemID, itemKey, isCommodity))
+    if cheap then
+        baitCache[itemID] = {
+            cheapPrice = cheap.price, cheapQty = cheap.quantity, auctionIDs = cheap.auctionIDs,
+            normalPrice = normal.price, normalQty = normal.quantity,
+            isCommodity = isCommodity, time = GetTime(),
+        }
+    else
+        baitCache[itemID] = nil
+    end
+end
+
+-- Exposed read-only the same way GetScannedPrice is below, in case a future
+-- module wants to show this without its own copy of the cache lookup.
+local function GetBaitInfo(itemID)
+    local entry = baitCache[itemID]
+    if entry and (GetTime() - entry.time) < BAIT_CACHE_LIFETIME then
+        return entry
+    end
+    return nil
+end
+
 local scanFrame
 if NewAH then
     scanFrame = CreateFrame("Frame")
@@ -273,8 +378,10 @@ if NewAH then
     scanFrame:SetScript("OnEvent", function(self, event, arg1)
         if event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
             local itemID = arg1
-            if not itemID or not pendingScans[itemID] then return end
+            if not itemID then return end
             if not C_AuctionHouse.HasFullCommoditySearchResults(itemID) then return end
+            if db.baitDetectEnabled then UpdateBaitCache(itemID, nil, true) end
+            if not pendingScans[itemID] then return end
             pendingScans[itemID] = nil
             local qty = C_AuctionHouse.GetCommoditySearchResultsQuantity(itemID)
             if qty and qty > 0 then
@@ -286,8 +393,10 @@ if NewAH then
         elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
             local itemKey = arg1
             local itemID = itemKey and itemKey.itemID
-            if not itemID or not pendingScans[itemID] then return end
+            if not itemID then return end
             if not C_AuctionHouse.HasFullItemSearchResults(itemKey) then return end
+            if db.baitDetectEnabled then UpdateBaitCache(itemID, itemKey, false) end
+            if not pendingScans[itemID] then return end
             pendingScans[itemID] = nil
             local qty = C_AuctionHouse.GetItemSearchResultsQuantity(itemKey)
             if qty and qty > 0 then
@@ -962,6 +1071,7 @@ local function RefreshDetailsPanel(entry)
         w.totalText:SetText("")
         w.depositText:SetText("")
         w.profitText:SetText("")
+        w.baitText:SetText("")
         w.resetButton:Disable()
         w.currentDurationIndex = nil
         return
@@ -981,6 +1091,14 @@ local function RefreshDetailsPanel(entry)
     MoneyInputFrame_SetCopper(w.priceInputFrame, unitPrice or 0)
 
     UpdateTotalsDisplay(w, entry, unitPrice, qty, duration, source)
+
+    local bait = GetBaitInfo(entry.itemID)
+    if bait then
+        w.baitText:SetText(("|cffffd200Bait listings detected:|r %s each (normal ~%s) - buying these up is a real arbitrage opportunity."):format(
+            FormatMoney(bait.cheapPrice), FormatMoney(bait.normalPrice)))
+    else
+        w.baitText:SetText("")
+    end
 end
 
 -- Recomputes the total/deposit/profit-loss lines from whatever's
@@ -1274,7 +1392,7 @@ local function CreateFlaggedWindow()
     local anchorFrame = AuctionHouseFrame or AuctionFrame
 
     local window = CreateFrame("Frame", "AHQuickPostFlaggedWindow", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    window:SetSize(280, 560)
+    window:SetSize(280, 590)
     window:SetPoint("TOPLEFT", anchorFrame, "TOPRIGHT", 4, 0)
     window:SetMovable(true)
     window:EnableMouse(true)
@@ -1416,9 +1534,21 @@ local function CreateFlaggedWindow()
     depositText:SetText("")
     window.depositText = depositText
 
+    -- Shows up only when this item's own last-known AH listings looked
+    -- suspicious (see the bait-detection section above) - blank otherwise,
+    -- so it never changes the panel's apparent layout for the common case
+    -- of nothing detected.
+    local baitText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    baitText:SetPoint("TOPLEFT", depositText, "BOTTOMLEFT", 0, -6)
+    baitText:SetPoint("RIGHT", window, "RIGHT", -14, 0)
+    baitText:SetJustifyH("LEFT")
+    baitText:SetWordWrap(true)
+    baitText:SetText("")
+    window.baitText = baitText
+
     local resetButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
     resetButton:SetSize(140, 20)
-    resetButton:SetPoint("TOPLEFT", depositText, "BOTTOMLEFT", 0, -6)
+    resetButton:SetPoint("TOPLEFT", baitText, "BOTTOMLEFT", 0, -6)
     resetButton:SetText("Reset to Suggested")
     resetButton:SetScript("OnClick", function() RefreshDetailsPanel(GetSelectedEntry()) end)
     window.resetButton = resetButton
@@ -1448,7 +1578,7 @@ local function CreateFlaggedWindow()
     local helpIconText = helpIcon:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     helpIconText:SetAllPoints()
     helpIconText:SetText("|cffffd200(?)|r")
-    local helpText = "Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. The panel below shows exactly what posting will do - edit the price or click the duration button to change either before you post. Posting advances the selection to the next flagged item automatically."
+    local helpText = "Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. The panel below shows exactly what posting will do - edit the price or click the duration button to change either before you post. Posting advances the selection to the next flagged item automatically. If the selected item's own listings look suspiciously underpriced elsewhere on the Auction House, a note appears below the deposit line - /qp bait off turns this detection off."
     helpIcon:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(helpText, nil, nil, nil, nil, true)
@@ -2109,6 +2239,17 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
             print(ERR .. "Usage: /qp autowindow on|off")
         end
 
+    elseif cmd == "bait" then
+        if rest == "on" then
+            db.baitDetectEnabled = true
+            print(PREFIX .. "Bait listing detection: ON.")
+        elseif rest == "off" then
+            db.baitDetectEnabled = false
+            print(PREFIX .. "Bait listing detection: OFF.")
+        else
+            print(ERR .. "Usage: /qp bait on|off")
+        end
+
     elseif cmd == "clearflags" then
         wipe(db.flagged)
         ForceContainerRefresh()
@@ -2174,7 +2315,7 @@ SlashCmdList["AHQUICKPOST"] = function(msg)
         AHQuickPost_OpenOptions()
 
     else
-        print(PREFIX .. "Commands: /qp post | duration <1-3> | durationboe <1-3|default> | durationreagent <1-3|default> | undercut <copper> | window | autowindow on|off | flagged | clearflags | profile [...] | options")
+        print(PREFIX .. "Commands: /qp post | duration <1-3> | durationboe <1-3|default> | durationreagent <1-3|default> | undercut <copper> | window | autowindow on|off | bait on|off | flagged | clearflags | profile [...] | options")
         print(PREFIX .. "Hover an item at the Auction House and press your keybind (default END) to post it.")
         print(PREFIX .. "Flag items anywhere for this window using AH QuickMail's combined Mail/Auction key (default HOME) - post them all from the Flagged for Auction window. (/qp's own Auction-only key is a granular option - see AH QuickMail's Options panel.)")
         print(PREFIX .. "/qp profile lets you create/switch/delete profiles and assign one to any character, even ones not logged in.")

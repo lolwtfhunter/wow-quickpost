@@ -73,6 +73,15 @@ standalone - no other addon required.
   confirmed gone from your bags, and auto-advances to the next flagged
   item. Turn auto-show off (or bring the window back up manually) with
   `/qp window` or in the Options panel.
+- **Bait listing detection** (stage 1 of an in-progress feature): whenever
+  an item's current Auction House listings are scanned - yours or anyone
+  else's search, not just this addon's own pricing scan - a note appears
+  in the Flagged for Auction window's details panel if that item has a
+  listing (or a few) priced suspiciously far below everything else
+  currently up for it, a real arbitrage opportunity worth buying out. Turn
+  it off with `/qp bait off`. A dedicated "Bait Auctions" tab (covering
+  items you haven't flagged or don't own) and a one-click buy-it-all
+  button are still to come.
 - **Mail/Auction Flagging**: one key (default `HOME`, AH QuickMail's) flags
   an item for both mailing and this window at once - the combination most
   people want. Turn on "Granular Mail/Auction Keybinds" (same Options
@@ -116,6 +125,7 @@ itself otherwise.
 - `/qp window` - show or hide the Flagged for Auction window (Auction House must be open).
 - `/qp autowindow on|off` - turn auto-showing that window on Auction House open on or off.
 - `/qp flagged` - print how many items are currently flagged for the Auction window.
+- `/qp bait on|off` - turn bait listing detection on or off.
 - `/qp clearflags` - clear all Auction-only flags for the current profile (not the combined Mail/Auction flag - see AH QuickMail's `/qm clear`).
 - `/qp profile` or `/qp profile list` - show the current profile, all profiles, the default, and every character's assignment.
 - `/qp profile switch <name>` - switch this character to a profile (creating it if new).

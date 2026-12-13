@@ -1923,6 +1923,72 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     no secondary path for "useful, but maybe not worth keeping anyway
     given its value." Confirm which of these it is before changing
     anything here - don't assume it's a bug.
+- **v2.47: "bait" AH listing detection, stage 1 of 3 (detection + surfacing
+  only - no watchlist/tab UI yet, no buying yet).** The user wants to spot
+  items where a small number of current AH listings are priced suspiciously
+  far below the rest (a mispricing/undercut-war floor, not normal
+  competition) and buy them out as arbitrage - described as "notably lower
+  than the next lowest listings, with more items" at the normal price.
+  Design questions resolved via AskUserQuestion before building, for when
+  stages 2-3 happen:
+  - The eventual "Bait Auctions" tab (covering items not flagged/owned)
+    should use BOTH a user-curated watchlist (scanned in the background,
+    throttle-respecting) AND passive analysis of whatever the player
+    manually browses/searches - not one or the other.
+  - The eventual Buy button buys EVERY listing flagged as bait for that
+    item (not just the single cheapest).
+  - It should ALWAYS show a confirmation popup (item/quantity/total cost)
+    before spending anything - no "buy immediately" option.
+  - It should cover BOTH commodities (stackable, one atomic purchase) and
+    individual item auctions (gear, one auction = one buy call, can race
+    with other buyers) from the start, not commodities-only first.
+  - No extra spending cap beyond the confirmation popup itself.
+  - Detection heuristic thresholds (how much cheaper, how much less
+    quantity) were proposed as sensible tunable defaults rather than
+    asked about, consistent with this project's existing convention for
+    constants like `UPGRADE_MARGIN`/`AH_MIN_DEPOSIT` - adjust them if they
+    look wrong in practice rather than re-deriving them analytically.
+  - This stage: `AHQuickPost.lua` gained `GetListingTiers`/`DetectBaitTier`/
+    `UpdateBaitCache`/`GetBaitInfo` plus a `baitCache` keyed by itemID.
+    Crucially, this reuses the EXACT SAME search-result rows
+    `StartLiveScan` already fetches for pricing (that code only ever read
+    row 1 and discarded the rest) - reading a few more rows from the same
+    query is the whole mechanism, no second scan. The scanFrame event
+    handler now runs bait-detection on EVERY commodity/item search-results
+    event, not just ones this addon's own `StartLiveScan` requested - this
+    is what makes "passive browse" detection free: it opportunistically
+    catches whatever the player (or Auctionator, or anything else) happens
+    to search/browse, at zero extra query cost, without needing the
+    watchlist/tab UI (stage 2) to exist yet.
+  - **Defensive design point, worth preserving in any future edit here**:
+    `DetectBaitTier` refuses to trust `tiers[1]` as "the cheapest" unless
+    `tiers[1].price <= tiers[2].price` actually holds. Since this now runs
+    on search results this addon didn't necessarily request itself, there's
+    no guarantee the rows it's reading are even price-sorted (a player
+    might search sorted by seller, level, time left, etc.) - this one check
+    makes a non-price-sorted result set silently detect nothing instead of
+    risking a false "bait" positive built on a wrong row-order assumption.
+    Don't remove this check even though this addon's OWN scans always
+    request a price-ascending sort - the whole point is this code no
+    longer only ever sees its own scans.
+  - Surfaced for now in the Flagged for Auction window's existing details
+    panel only (a new line below the deposit line, blank when nothing's
+    detected) - gated on `db.baitDetectEnabled` (default true, `/qp bait
+    on|off`). This only ever shows for an item already flagged/selected,
+    which is why stages 2-3 (the separate tab, the watchlist, buying) are
+    still needed to cover "items you haven't flagged or don't own" per the
+    user's original ask - not done yet.
+  - **Not yet implemented, by design, in this stage**: the watchlist
+    itself (`p.baitWatchlist` exists in `AHQuickPostDB` already, seeded
+    empty, unused so far), the "Bait Auctions" tab UI (this window has
+    never had a tab system before - introducing one is new ground), and
+    any buying at all (`C_AuctionHouse.StartCommoditiesPurchase`/
+    `ConfirmCommoditiesPurchase` for commodities, `PlaceBid` per-auction
+    for individual item auctions - neither has been used by this addon
+    before; both need real in-game testing before trusting them, same as
+    everything else, arguably more so since this would be the first time
+    this addon ever spends the player's gold automatically rather than
+    just posting/selling/mailing their own items).
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
