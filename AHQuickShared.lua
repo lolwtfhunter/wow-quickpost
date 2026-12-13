@@ -1058,12 +1058,6 @@ local function UpdateBoxFrame(tooltip, headerFS)
     local borderPreset = tooltip.AHQuickBoxPreset
     if not (headerFS and borderPreset) then return end
 
-    -- Always the tooltip's own full width now, for every box (plain
-    -- "Flagged for..." lines included) - the user asked for the
-    -- flagged-item boxes to look uniform with the (necessarily wider,
-    -- to fit a right-aligned value) suggestion boxes, rather than some
-    -- boxes hugging their own short content and others spanning wide.
-    local width = (tooltip:GetWidth() or 200) - 16
     -- Measured as "how far down from our own first line's top is the
     -- tooltip's OWN current bottom edge", not a before/after delta around
     -- the `tooltip:Show()` the caller already did (tried in v2.29,
@@ -1094,7 +1088,24 @@ local function UpdateBoxFrame(tooltip, headerFS)
     bg:SetColorTexture(BOX_PANEL_R, BOX_PANEL_G, BOX_PANEL_B, BOX_PANEL_A)
     bg:ClearAllPoints()
     bg:SetPoint("TOPLEFT", headerFS, "TOPLEFT", -6, 3)
-    bg:SetSize(width, height)
+    -- Right edge anchored directly to the tooltip's OWN right edge, not a
+    -- fixed pixel width computed once at this moment - a width captured
+    -- here can't react if a LATER addon's own postcall (something
+    -- appending after ours, e.g. a BiS/upgrade scorer's own separate box)
+    -- widens the tooltip further still. That's exactly what left a
+    -- right-aligned diff value (AddDoubleLine's own right column, which
+    -- IS always live-anchored to the tooltip's real edge by Blizzard's
+    -- own template) sitting visibly outside our border in a user-reported
+    -- screenshot: our background had already been sized from a narrower
+    -- tooltip width, and nothing re-touches it afterward by design (see
+    -- the v2.24-2.31 flicker history below `AddBoxedTooltipLine`). A
+    -- two-point anchor instead of SetSize is maintained by the UI
+    -- engine's own layout pass every frame, for free - it stays correct
+    -- no matter how much wider the tooltip ends up getting after we've
+    -- already rendered, with no new timer, no extra Show() call, nothing
+    -- that could reintroduce that flicker.
+    bg:SetPoint("TOPRIGHT", tooltip, "TOPRIGHT", -8, 0)
+    bg:SetHeight(height)
     bg:Show()
 
     local function Edge(key, point1, point2, w, h)

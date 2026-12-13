@@ -448,10 +448,85 @@ local function StartLiveScan(itemID)
     TrySend()
 end
 
+-- Auto-discovery queue: feeds the background scanner below from an
+-- ordinary "browse everything" Auction House search, not just a
+-- user-curated watchlist or a search for one specific item - added after
+-- a report that a broad browse didn't populate the Bait Auctions tab at
+-- all. AUCTION_HOUSE_BROWSE_RESULTS_UPDATED only ever gives a one-row-
+-- per-item SUMMARY (cheapest price, total quantity across every listing)
+-- for however many distinct items the browse matched - never the
+-- per-listing depth DetectBaitTier needs (at least two distinct price
+-- tiers to compare). So a browse still can't detect bait directly; what
+-- it CAN do is tell us which itemIDs exist on the AH right now, which
+-- this queue feeds into the exact same single-scan-at-a-time scanner the
+-- watchlist already uses below - a deep per-item scan (and therefore real
+-- bait detection) then runs automatically for everything a broad browse
+-- turned up, with zero further action needed from the player beyond
+-- running that search once.
+local browseQueue = {}      -- itemIDs, FIFO order
+local browseQueued = {}     -- [itemID] = true, membership check for browseQueue
+local MAX_BROWSE_QUEUE = 300 -- defensive cap - a very broad browse can match far more items than are worth queuing at ~1 scan/2s anyway
+
+local function EnqueueBrowseResults()
+    if not C_AuctionHouse.GetBrowseResults then return end
+    local ok, results = pcall(C_AuctionHouse.GetBrowseResults)
+    if not ok or not results then return end
+    for _, result in ipairs(results) do
+        local itemID = result.itemKey and result.itemKey.itemID
+        if itemID and not browseQueued[itemID] and #browseQueue < MAX_BROWSE_QUEUE then
+            browseQueued[itemID] = true
+            table.insert(browseQueue, itemID)
+        end
+    end
+end
+
+if NewAH then
+    local browseWatcher = CreateFrame("Frame")
+    browseWatcher:RegisterEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    browseWatcher:SetScript("OnEvent", function()
+        if db.baitDetectEnabled then EnqueueBrowseResults() end
+    end)
+end
+
+-- Fires the broad, no-filter browse query itself as soon as the Auction
+-- House opens, rather than waiting for the player to run one manually -
+-- per the user's own framing of the ask ("the only action from the user
+-- should be to choose to buy them or otherwise"). This is the one piece
+-- that makes the whole feature actually need zero manual search: open the
+-- AH, and this kicks off a browse covering everything currently listed,
+-- which EnqueueBrowseResults above then feeds into the background scanner
+-- automatically. Best-effort and silent on failure - `SendBrowseQuery`'s
+-- exact filter-table shape is **unverified on this client** (built the
+-- same way AH QuickPost's own item/commodity search queries already do,
+-- raw numeric `sortOrder` values rather than any `Enum.*` constant, for
+-- the same reason - this client's actual enum availability is uncertain);
+-- if the Bait Auctions tab stays empty even with bait detection on and no
+-- watchlist items, confirm this call actually fires without error
+-- (`/dump C_AuctionHouse.SendBrowseQuery` or a print inside the pcall)
+-- before assuming EnqueueBrowseResults or the scanner itself is at fault.
+local function StartAutoBrowseQuery()
+    if not (db.baitDetectEnabled and C_AuctionHouse.SendBrowseQuery) then return end
+    pcall(C_AuctionHouse.SendBrowseQuery, {
+        searchString = "",
+        minLevel = 0,
+        maxLevel = 0,
+        filters = {},
+        sorts = { { sortOrder = 0, reverseSort = false } },
+    })
+end
+
+if NewAH then
+    local autoBrowseWatcher = CreateFrame("Frame")
+    autoBrowseWatcher:RegisterEvent("AUCTION_HOUSE_SHOW")
+    autoBrowseWatcher:SetScript("OnEvent", StartAutoBrowseQuery)
+end
+
 -- Background scanner for the bait-detection watchlist (stage 2) - round-
 -- robins through db.baitWatchlist, one item at a time, while the AH is
--- open. Deliberately reuses StartLiveScan as-is rather than a second
--- query-sending path: it already no-ops if a scan for that item is
+-- open, but drains the browse-discovery queue above FIRST each tick
+-- (whatever the player just browsed is the most relevant thing to scan
+-- right now). Deliberately reuses StartLiveScan as-is rather than a
+-- second query-sending path: it already no-ops if a scan for that item is
 -- already pending or its price cache is still fresh, and the bait cache
 -- shares the exact same 120s lifetime as that price cache (both are
 -- populated by the same scanFrame event handler), so "no fresh price yet"
@@ -467,6 +542,14 @@ watchlistTicker:SetScript("OnUpdate", function(self, elapsed)
     watchlistElapsed = watchlistElapsed + elapsed
     if watchlistElapsed < WATCHLIST_SCAN_INTERVAL then return end
     watchlistElapsed = 0
+
+    if #browseQueue > 0 then
+        local itemID = table.remove(browseQueue, 1)
+        browseQueued[itemID] = nil
+        StartLiveScan(itemID)
+        return
+    end
+
     local ids = {}
     for itemID in pairs(db.baitWatchlist or {}) do ids[#ids + 1] = itemID end
     if #ids == 0 then return end

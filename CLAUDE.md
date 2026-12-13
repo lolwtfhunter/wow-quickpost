@@ -2218,6 +2218,82 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     never appears after a real unsold-auction return, check the sender
     string actually used (e.g. via `/dump GetInboxHeaderInfo(1)`) before
     assuming something else is broken.
+- **v2.52: two fixes, reported together - the Bait Auctions tab didn't
+  populate from an ordinary browse search, and a suggestion box's
+  right-aligned diff value could render outside its own border.**
+  - **Bait Auctions auto-discovery.** The user explicitly didn't want to
+    have to search at all - "the only action from the user being one to
+    choose to buy them or otherwise." Root cause of "searching all
+    auctions doesn't populate the list": the Browse tab's own
+    `AUCTION_HOUSE_BROWSE_RESULTS_UPDATED` event only ever gives a
+    one-row-per-item SUMMARY (cheapest price, total quantity) - never the
+    per-listing depth `DetectBaitTier` needs (at least two distinct price
+    tiers to compare), which only a per-item `ITEM_SEARCH_RESULTS_UPDATED`/
+    `COMMODITY_SEARCH_RESULTS_UPDATED` query (what `StartLiveScan` already
+    sends) provides. Browsing was never going to detect bait directly -
+    `scanFrame` simply never saw it at all, since nothing was listening
+    for that browse event in the first place.
+    - Fix has two parts, both in `AHQuickPost.lua`, right after
+      `StartLiveScan`'s own definition: `EnqueueBrowseResults` (new) reads
+      `C_AuctionHouse.GetBrowseResults()` on every
+      `AUCTION_HOUSE_BROWSE_RESULTS_UPDATED` and feeds each distinct
+      itemID into a new ephemeral, deduped FIFO queue (`browseQueue`/
+      `browseQueued`, session-only, capped at `MAX_BROWSE_QUEUE = 300` -
+      not persisted to `db.baitWatchlist`, since the user didn't ask for
+      every browsed item to permanently join their curated watchlist).
+      `watchlistTicker`'s existing round-robin scanner (stage 2, v2.48)
+      now drains this queue FIRST each tick, before falling back to the
+      watchlist - so a per-item deep scan (and therefore real bait
+      detection) runs automatically for everything a browse turned up,
+      still one scan at a time, same throttle as before.
+    - Second part: `StartAutoBrowseQuery` fires `C_AuctionHouse.
+      SendBrowseQuery` with an empty/no-filter search automatically on
+      `AUCTION_HOUSE_SHOW`, so the player doesn't even need to run a
+      browse search manually - opening the Auction House alone now seeds
+      the queue above with everything currently listed. **Unverified on
+      this client**: `SendBrowseQuery`'s exact filter-table shape (built
+      the same defensive way this project's existing search queries
+      already are - raw numeric `sortOrder`, not an `Enum.*` constant,
+      since this client's enum availability is uncertain) - if the tab
+      stays empty with detection on and no watchlist items, confirm this
+      call fires without error before assuming the queue/scanner is at
+      fault.
+  - **Suggestion box right-edge overflow, fixed for good (not another
+    round of the v2.24-2.31 flicker saga - no timer, no extra Show()
+    call).** User's screenshot showed a boxed tooltip line's "vs. Vendor:"
+    diff value rendering well outside the box's own right border, with a
+    visible gap of plain tooltip background between them. Root cause:
+    `UpdateBoxFrame` (`AHQuickShared.lua`) sized the box's background via
+    `bg:SetSize((tooltip:GetWidth() or 200) - 16, height)` - a WIDTH
+    NUMBER computed once, at the moment of our own render. A diff row's
+    right-aligned value (`tooltip:AddDoubleLine`'s right column) is
+    always live-anchored by Blizzard's own tooltip template to the
+    tooltip's REAL right edge - which can still grow wider after our own
+    box renders, if some other addon's postcall appends more (and wider)
+    content afterward (the reported screenshot showed Forever Leveling
+    BiS's own separate box plus several extra lines below ours - exactly
+    that case). This project already knew and accepted this as a "rare,
+    cosmetic risk" (see the v2.31 entry above) in exchange for eliminating
+    a worse flicker bug - but it's not actually rare in practice once
+    another tooltip addon reliably adds wide content after ours, and it
+    looks broken, so it was worth an actual fix rather than leaving it
+    accepted.
+    - **Fix**: `bg`'s right edge is now a live anchor
+      (`bg:SetPoint("TOPRIGHT", tooltip, "TOPRIGHT", -8, 0)`) instead of a
+      `SetSize` width, with only `SetHeight` left as an explicit
+      dimension. A region anchored by two corner points (here: `TOPLEFT`
+      to our header FontString, `TOPRIGHT` to the tooltip's own edge) is
+      kept correct by the UI engine's own layout pass every single frame,
+      automatically - unlike `SetSize`/`SetWidth`, which is a one-time
+      snapshot. This means our box's right border now tracks the SAME
+      live tooltip edge the diff value's own right column is anchored to,
+      so the two can never drift apart again, no matter how much wider
+      the tooltip grows after our own render - with zero new code running
+      on any later frame, so none of the v2.24-2.31 flicker mechanisms
+      (which were all specifically about re-running OUR OWN render logic
+      later) apply here at all. The four border edge textures needed no
+      change - they already anchored to `bg`'s own corners rather than a
+      width number, so they inherit `bg`'s now-dynamic width for free.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

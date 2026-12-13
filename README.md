@@ -81,9 +81,11 @@ standalone - no other addon required.
   real arbitrage opportunity worth buying out. A second tab in that same
   window, **Bait Auctions**, lists every item detected this way across
   the whole Auction House, even ones you haven't flagged or don't own -
-  fed by a **Bait Auction Watchlist** (Options panel) that's scanned in
-  the background round-robin while the Auction House is open, plus
-  whatever you browse/search manually either way. Each row's **Buy All**
+  fed automatically by a background scan the moment the Auction House
+  opens (no search needed), plus a **Bait Auction Watchlist** (Options
+  panel) scanned round-robin the whole time it stays open, plus whatever
+  you browse/search manually on top of either of those. The only action
+  needed from you is deciding whether to buy. Each row's **Buy All**
   button buys out every one of that item's detected bait listings at
   once (commodities and individual item auctions both work), always
   behind a confirmation popup showing the real total cost first - nothing
