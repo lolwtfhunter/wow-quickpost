@@ -438,6 +438,33 @@ local function StartLiveScan(itemID)
     TrySend()
 end
 
+-- Background scanner for the bait-detection watchlist (stage 2) - round-
+-- robins through db.baitWatchlist, one item at a time, while the AH is
+-- open. Deliberately reuses StartLiveScan as-is rather than a second
+-- query-sending path: it already no-ops if a scan for that item is
+-- already pending or its price cache is still fresh, and the bait cache
+-- shares the exact same 120s lifetime as that price cache (both are
+-- populated by the same scanFrame event handler), so "no fresh price yet"
+-- and "no fresh bait data yet" go stale together for a watchlist-only
+-- item. This is also what makes passive browsing and the watchlist share
+-- one scan instead of duplicating queries for an item that's in both.
+local watchlistScanPos = 0
+local watchlistElapsed = 0
+local WATCHLIST_SCAN_INTERVAL = 2.0
+local watchlistTicker = CreateFrame("Frame")
+watchlistTicker:SetScript("OnUpdate", function(self, elapsed)
+    if not (db.baitDetectEnabled and IsAHOpen()) then return end
+    watchlistElapsed = watchlistElapsed + elapsed
+    if watchlistElapsed < WATCHLIST_SCAN_INTERVAL then return end
+    watchlistElapsed = 0
+    local ids = {}
+    for itemID in pairs(db.baitWatchlist or {}) do ids[#ids + 1] = itemID end
+    if #ids == 0 then return end
+    table.sort(ids)
+    watchlistScanPos = (watchlistScanPos % #ids) + 1
+    StartLiveScan(ids[watchlistScanPos])
+end)
+
 -- Speculative prefetch: kick off a scan as soon as you hover an item that
 -- has no price yet, so it's often already cached by the time you decide to
 -- press the post key. No tooltip text is added - this only runs in the
@@ -905,6 +932,7 @@ local function ForceContainerRefresh()
 end
 
 local RefreshFlaggedWindow -- assigned by the window section below; called whenever a flag changes so the list stays live
+local RefreshBaitTab -- assigned by the window section below; called whenever the bait cache or watchlist changes so the Bait Auctions tab stays live
 
 AHQuickShared.RegisterFlagCategory("auction", function() return db.flagged end, function(itemID, isFlaggedNow)
     ForceContainerRefresh()
@@ -1265,6 +1293,81 @@ local function ReselectAfter(prevBag, prevSlot, prevIndex)
     SelectIndex(newIndex)
 end
 
+-- Bait Auctions tab (stage 2) - a separate, independent row pool/list from
+-- the Flagged tab's own (GetRow/RebuildRows above), since the two tabs
+-- show entirely different data shapes: live bag stacks you can select and
+-- post, vs. a read-only snapshot of whatever baitCache currently holds
+-- (fed by the watchlist scanner and passive browsing - see StartLiveScan's
+-- callers). No per-item action here yet - stage 3 adds the actual Buy
+-- button; this tab is purely "what's been detected so far."
+local baitRowPool = {}
+local BAIT_ROW_HEIGHT = 40
+
+local function GetBaitRow(i)
+    local row = baitRowPool[i]
+    if row then return row end
+
+    row = CreateFrame("Frame", nil, flaggedWindow.baitListContent)
+    row:SetSize(LIST_WIDTH, BAIT_ROW_HEIGHT)
+
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(28, 28)
+    row.icon:SetPoint("LEFT", 2, 0)
+
+    row.text = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.text:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 6, -1)
+    row.text:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+    row.text:SetJustifyH("LEFT")
+    row.text:SetWordWrap(false)
+
+    row.priceText = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.priceText:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 6, 1)
+    row.priceText:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+    row.priceText:SetJustifyH("LEFT")
+
+    baitRowPool[i] = row
+    return row
+end
+
+RefreshBaitTab = function()
+    if not flaggedWindow then return end
+
+    local entries = {}
+    for itemID, info in pairs(baitCache) do
+        if (GetTime() - info.time) < BAIT_CACHE_LIFETIME then
+            entries[#entries + 1] = { itemID = itemID, info = info }
+        end
+    end
+    -- Most suspicious (biggest discount) first, same spirit as sorting by
+    -- "how good an opportunity is this" rather than itemID or discovery
+    -- order.
+    table.sort(entries, function(a, b)
+        return (a.info.cheapPrice / a.info.normalPrice) < (b.info.cheapPrice / b.info.normalPrice)
+    end)
+
+    local prevAnchor = flaggedWindow.baitListAnchor
+    for i, e in ipairs(entries) do
+        local row = GetBaitRow(i)
+        local name, _, _, _, _, _, _, _, _, texture = GetItemInfo(e.itemID)
+        row.icon:SetTexture(texture or 134400)
+        row.text:SetText(name or ("item " .. e.itemID))
+        row.priceText:SetText(("%s each (normal ~%s)"):format(FormatMoney(e.info.cheapPrice), FormatMoney(e.info.normalPrice)))
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", prevAnchor, "BOTTOMLEFT", 0, i == 1 and 0 or -2)
+        row:Show()
+        prevAnchor = row
+    end
+    for i = #entries + 1, #baitRowPool do
+        baitRowPool[i]:Hide()
+    end
+    flaggedWindow.baitListContent:SetHeight(math.max(1, #entries * (BAIT_ROW_HEIGHT + 2)))
+    if #entries == 0 then
+        flaggedWindow.baitEmptyText:Show()
+    else
+        flaggedWindow.baitEmptyText:Hide()
+    end
+end
+
 RefreshFlaggedWindow = function()
     if not flaggedWindow then return end
     local prevBag, prevSlot, prevIndex = selectedBag, selectedSlot, selectedIndex
@@ -1392,7 +1495,7 @@ local function CreateFlaggedWindow()
     local anchorFrame = AuctionHouseFrame or AuctionFrame
 
     local window = CreateFrame("Frame", "AHQuickPostFlaggedWindow", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    window:SetSize(280, 590)
+    window:SetSize(280, 620)
     window:SetPoint("TOPLEFT", anchorFrame, "TOPRIGHT", 4, 0)
     window:SetMovable(true)
     window:EnableMouse(true)
@@ -1417,8 +1520,24 @@ local function CreateFlaggedWindow()
     closeButton:SetPoint("TOPRIGHT", -2, -2)
     closeButton:SetScript("OnClick", function() window:Hide() end)
 
+    -- Tab bar - this window's first-ever tab system. "Flagged" is the
+    -- original content (unchanged below); "Bait Auctions" is the new
+    -- stage-2 list of every item the bait-detection system has flagged
+    -- as suspiciously underpriced, whether or not you've flagged/own it -
+    -- the watchlist (scanned in the background, see the Options panel)
+    -- and passive browsing (stage 1) both feed this same baitCache.
+    local flaggedTabButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+    flaggedTabButton:SetSize(90, 20)
+    flaggedTabButton:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+    flaggedTabButton:SetText("Flagged")
+
+    local baitTabButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+    baitTabButton:SetSize(90, 20)
+    baitTabButton:SetPoint("LEFT", flaggedTabButton, "RIGHT", 4, 0)
+    baitTabButton:SetText("Bait Auctions")
+
     local countText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    countText:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+    countText:SetPoint("TOPLEFT", flaggedTabButton, "BOTTOMLEFT", 2, -8)
     countText:SetText("0 item(s) flagged for Auction")
     window.countText = countText
 
@@ -1578,13 +1697,106 @@ local function CreateFlaggedWindow()
     local helpIconText = helpIcon:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     helpIconText:SetAllPoints()
     helpIconText:SetText("|cffffd200(?)|r")
-    local helpText = "Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. The panel below shows exactly what posting will do - edit the price or click the duration button to change either before you post. Posting advances the selection to the next flagged item automatically. If the selected item's own listings look suspiciously underpriced elsewhere on the Auction House, a note appears below the deposit line - /qp bait off turns this detection off."
+    local helpText = "Click a row to select it, or hover one and press your post keybind (default END) same as from your bags. The panel below shows exactly what posting will do - edit the price or click the duration button to change either before you post. Posting advances the selection to the next flagged item automatically. If the selected item's own listings look suspiciously underpriced elsewhere on the Auction House, a note appears below the deposit line. The Bait Auctions tab above lists every item detected this way, even ones you haven't flagged - add items to the watchlist in Options, or just browse the Auction House normally, to feed it. /qp bait off turns detection off entirely."
     helpIcon:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(helpText, nil, nil, nil, nil, true)
         GameTooltip:Show()
     end)
     helpIcon:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    -- Bait Auctions tab content - occupies the same general area as the
+    -- Flagged tab's list + details panel combined, since there's nothing
+    -- to select/edit here yet (stage 3 adds a Buy action; for now this is
+    -- a read-only view of baitCache). Built as its own scroll frame rather
+    -- than reusing listFrame, since the two tabs show unrelated data
+    -- shapes - see RefreshBaitTab/GetBaitRow above for why they also have
+    -- separate row pools.
+    local baitListFrame = CreateFrame("Frame", nil, window, "BackdropTemplate")
+    baitListFrame:SetPoint("TOPLEFT", countText, "BOTTOMLEFT", -2, -8)
+    baitListFrame:SetSize(LIST_WIDTH + 36, 460)
+    baitListFrame:SetBackdrop({
+        bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    baitListFrame:SetBackdropColor(0, 0, 0, 0.35)
+    baitListFrame:SetBackdropBorderColor(0.5, 0.5, 0.5, 1)
+    baitListFrame:Hide()
+    window.baitListFrame = baitListFrame
+
+    local baitListScroll = CreateFrame("ScrollFrame", nil, baitListFrame, "UIPanelScrollFrameTemplate")
+    baitListScroll:SetPoint("TOPLEFT", baitListFrame, "TOPLEFT", 6, -6)
+    baitListScroll:SetPoint("BOTTOMRIGHT", baitListFrame, "BOTTOMRIGHT", -28, 6)
+
+    local baitListContent = CreateFrame("Frame", nil, baitListScroll)
+    baitListContent:SetSize(LIST_WIDTH, 1)
+    baitListScroll:SetScrollChild(baitListContent)
+    window.baitListContent = baitListContent
+
+    local baitListAnchor = CreateFrame("Frame", nil, baitListContent)
+    baitListAnchor:SetSize(1, 1)
+    baitListAnchor:SetPoint("TOPLEFT", baitListContent, "TOPLEFT", 0, 0)
+    window.baitListAnchor = baitListAnchor
+
+    local baitEmptyText = baitListFrame:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    baitEmptyText:SetPoint("TOPLEFT", baitListFrame, "TOPLEFT", 8, -8)
+    baitEmptyText:SetPoint("RIGHT", baitListFrame, "RIGHT", -8, 0)
+    baitEmptyText:SetJustifyH("LEFT")
+    baitEmptyText:SetWordWrap(true)
+    baitEmptyText:SetText("Nothing detected yet. Add items to the Bait Auction Watchlist in Options, or just browse/search the Auction House normally - either feeds this list. Buying isn't available yet - this tab only shows what's been detected so far.")
+    baitEmptyText:Hide()
+    window.baitEmptyText = baitEmptyText
+
+    -- Tab switching - everything in flaggedModeFrames is this window's
+    -- original (pre-tab) content, shown/hidden as one group; baitModeFrames
+    -- is just the one new frame (its empty-state text is a child of it,
+    -- so it doesn't need its own separate toggle).
+    window.flaggedModeFrames = {
+        countText, listFrame, detailsIcon, detailsName, priceLabel, priceInputFrame,
+        durationLabel, durationButton, totalText, profitText, depositText, baitText,
+        resetButton, postButton,
+    }
+    window.baitModeFrames = { baitListFrame }
+
+    local function SetMode(mode)
+        window.mode = mode
+        local showFlagged = (mode ~= "bait")
+        for _, f in ipairs(window.flaggedModeFrames) do
+            if showFlagged then f:Show() else f:Hide() end
+        end
+        for _, f in ipairs(window.baitModeFrames) do
+            if showFlagged then f:Hide() else f:Show() end
+        end
+        if showFlagged then
+            flaggedTabButton:Disable()
+            baitTabButton:Enable()
+        else
+            flaggedTabButton:Enable()
+            baitTabButton:Disable()
+            if RefreshBaitTab then RefreshBaitTab() end
+        end
+    end
+    window.SetMode = SetMode
+    flaggedTabButton:SetScript("OnClick", function() SetMode("flagged") end)
+    baitTabButton:SetScript("OnClick", function() SetMode("bait") end)
+    SetMode("flagged")
+
+    -- While the Bait Auctions tab is the one showing, refresh it every
+    -- few seconds so newly detected items (from the watchlist scanner or
+    -- the player's own browsing) show up without needing to click away
+    -- and back - UpdateBaitCache itself can't call RefreshBaitTab
+    -- directly (it runs long before this file's forward-declared
+    -- RefreshBaitTab local is assigned), so this polls instead.
+    local baitRefreshElapsed = 0
+    window:SetScript("OnUpdate", function(self, elapsed)
+        if window.mode ~= "bait" then return end
+        baitRefreshElapsed = baitRefreshElapsed + elapsed
+        if baitRefreshElapsed < 3 then return end
+        baitRefreshElapsed = 0
+        RefreshBaitTab()
+    end)
 
     flaggedWindow = window
     return window
@@ -1965,7 +2177,7 @@ local function BuildOptionsPanel()
     -- Fixed, not dynamic: the flagged-items list below lives in its own
     -- fixed-height nested scroll box regardless, so this only ever needs
     -- to be tall enough for the granular keybind rows when they're shown.
-    local PANEL_CONTENT_HEIGHT = 1320
+    local PANEL_CONTENT_HEIGHT = 1500
 
     local flagSectionLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     flagSectionLabel:SetPoint("TOPLEFT", undercutSep, "BOTTOMLEFT", 0, -16)
@@ -2104,6 +2316,53 @@ local function BuildOptionsPanel()
 
     local flaggedSep = AddSeparator(panel, flaggedListBottom)
 
+    -- Bait Auction Watchlist (stage 2) - a separate, unrelated list from
+    -- the flagged-for-posting one above. Items here are scanned
+    -- round-robin in the background (see watchlistTicker near
+    -- StartLiveScan) whenever the Auction House is open, feeding the
+    -- "Bait Auctions" tab in the Flagged for Auction window even for
+    -- items you've never flagged/don't own. Reuses the same
+    -- BuildFlaggedItemsSection component as the list above - it only
+    -- ever needed a getFlagged/setFlag pair, never the exclusive-flag
+    -- registry, so a plain itemID set works here just as well.
+    local baitDetectButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    baitDetectButton:SetSize(220, 24)
+    baitDetectButton:SetPoint("TOPLEFT", flaggedSep, "BOTTOMLEFT", 0, -16)
+    local function RefreshBaitDetectButton()
+        baitDetectButton:SetText(db.baitDetectEnabled and "Bait Detection: ON" or "Bait Detection: OFF")
+    end
+    baitDetectButton:SetScript("OnClick", function()
+        db.baitDetectEnabled = not db.baitDetectEnabled
+        RefreshBaitDetectButton()
+    end)
+    local baitDetectHelp = AddHelpText(panel, baitDetectButton,
+        "When on, AH QuickPost watches for a small number of listings priced suspiciously far below the rest - a likely mispricing worth buying out. Same as /qp bait on|off.",
+        baitDetectButton)
+
+    local baitWatchlistLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    baitWatchlistLabel:SetPoint("TOPLEFT", baitDetectHelp, "BOTTOMLEFT", 0, -16)
+    baitWatchlistLabel:SetText("Bait Auction Watchlist")
+
+    local baitWatchlistHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    baitWatchlistHelp:SetPoint("TOPLEFT", baitWatchlistLabel, "BOTTOMLEFT", 0, -6)
+    baitWatchlistHelp:SetWidth(520)
+    baitWatchlistHelp:SetJustifyH("LEFT")
+    baitWatchlistHelp:SetText("Items added here are checked periodically even if you never search for them yourself - see the Bait Auctions tab in the Flagged for Auction window. Unrelated to the flagged-for-posting list above; adding an item here never flags it for posting.")
+
+    local baitWatchlistBottom, RefreshBaitWatchlistList = AHQuickShared.BuildFlaggedItemsSection(panel, baitWatchlistHelp, {
+        displayName = "Bait Watchlist",
+        getFlagged = function() return db.baitWatchlist end,
+        setFlag = function(itemID, value)
+            if value then
+                db.baitWatchlist[itemID] = true
+            else
+                db.baitWatchlist[itemID] = nil
+            end
+        end,
+    })
+
+    local baitWatchlistSep = AddSeparator(panel, baitWatchlistBottom)
+
     -- Save Settings: every setting above already saves the instant you set
     -- it (click, Enter, tabbing away, or now just typing) - this button is
     -- mostly a visible confirmation that it's all saved to this
@@ -2145,6 +2404,8 @@ local function BuildOptionsPanel()
         RefreshAutoShowButton()
         flaggedLabel:SetText(("Items in the Flagged for Auction window (this profile): %d"):format(CountFlagged()))
         RefreshFlaggedList()
+        RefreshBaitDetectButton()
+        RefreshBaitWatchlistList()
     end
     outerPanel:SetScript("OnShow", RefreshAll)
     RefreshPanel = RefreshAll -- lets AHQuickShared.OnProfileChanged (registered at file top) refresh this panel's own controls too, from any panel/slash command that changed the profile

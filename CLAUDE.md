@@ -1989,6 +1989,66 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     everything else, arguably more so since this would be the first time
     this addon ever spends the player's gold automatically rather than
     just posting/selling/mailing their own items).
+- **v2.48: bait detection stage 2 - the watchlist and the "Bait Auctions"
+  tab, still no buying.** Built on stage 1's `baitCache`/`UpdateBaitCache`
+  with no changes to that detection logic itself.
+  - **The watchlist scanner reuses `StartLiveScan` directly rather than
+    a second query-sending path** - a new `watchlistTicker` (right after
+    `StartLiveScan`'s own definition) round-robins through
+    `db.baitWatchlist` every 2 seconds while the Auction House is open,
+    calling `StartLiveScan(itemID)` for whichever item is next. This
+    works because `StartLiveScan` already no-ops if a scan for that item
+    is pending or its price cache is still fresh, and the bait cache
+    shares the exact same 120-second lifetime as that price cache (both
+    populated by the same `scanFrame` event handler) - so there's no
+    real risk of the watchlist silently going stale relative to price
+    data, and an item that's in both the watchlist and the player's own
+    passive browsing never gets double-scanned.
+  - **The Flagged for Auction window's first-ever tab system**:
+    `CreateFlaggedWindow` gained two small tab buttons ("Flagged" /
+    "Bait Auctions") near the top. `window.flaggedModeFrames` (everything
+    that already existed) and `window.baitModeFrames` (the one new
+    `baitListFrame`) are shown/hidden as groups via `window.SetMode(mode)`
+    - the currently-active tab's own button is `:Disable()`d as a cheap
+    "you're already here" indicator, rather than building a separate
+    highlight texture. Window height bumped 590 -> 620 to fit the new
+    tab row without pushing the existing details panel/Post button past
+    the backdrop's bottom edge (same "estimate, bump if clipped"
+    convention as every other fixed size constant in this project).
+  - **The Bait Auctions tab is read-only for now** - its own row
+    pool/list (`GetBaitRow`/`RefreshBaitTab`, right before
+    `RefreshFlaggedWindow`'s own definition) just lists every live
+    `baitCache` entry (icon, name, cheap price, normal price), sorted by
+    biggest discount first, with no per-row action - stage 3 adds the
+    actual Buy button. Deliberately a SEPARATE row pool/scroll frame from
+    the Flagged tab's own (`GetRow`/`RebuildRows`) rather than reusing
+    it, since the two tabs show fundamentally different data: live,
+    selectable bag stacks vs. a read-only cache snapshot keyed by itemID
+    with no bag location at all.
+  - **Why the tab doesn't refresh itself live from `UpdateBaitCache`**:
+    `UpdateBaitCache` runs inside the `scanFrame` event handler, defined
+    far earlier in the file than `RefreshBaitTab`'s forward-declared
+    local - calling it directly from there would hit the exact
+    forward-declaration lexical-scoping gotcha this project has
+    documented several times already (see the v2.37/v2.39 entries
+    above). Worked around with a simple poll instead: whenever the Bait
+    Auctions tab is the active one, the window's own `OnUpdate` calls
+    `RefreshBaitTab()` every 3 seconds - cheap, and avoids needing to
+    restructure where either function lives in the file.
+  - **The watchlist management UI** (Options panel, right after the
+    existing flagged-items list) reuses `AHQuickShared.
+    BuildFlaggedItemsSection` pointed at `db.baitWatchlist` - that
+    component only ever needed a `getFlagged`/`setFlag` pair, not the
+    exclusive-flag registry, so a plain itemID set works here exactly
+    like AH QuickVendor's grey-exclusion list and AH QuickSuggest's
+    ignored-items list already do. A new "Bait Detection: ON/OFF" toggle
+    button (mirrors `/qp bait on|off`) sits just above it.
+    `PANEL_CONTENT_HEIGHT` bumped 1320 -> 1500 for the new section.
+  - **Still not implemented**: any buying at all (stage 3) - the Bait
+    Auctions tab's rows have no button yet, by design, since the actual
+    purchase APIs (`C_AuctionHouse.StartCommoditiesPurchase`/
+    `ConfirmCommoditiesPurchase`, `PlaceBid`) are still completely
+    unused and unverified anywhere in this addon.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
