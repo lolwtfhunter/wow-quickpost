@@ -2294,6 +2294,54 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
       later) apply here at all. The four border edge textures needed no
       change - they already anchored to `bg`'s own corners rather than a
       width number, so they inherit `bg`'s now-dynamic width for free.
+- **v2.53: a scan-status progress bar, and the Bait Auctions tab now
+  populates/counts itself in the background regardless of which tab is
+  active.** Follow-up to v2.52's auto-discovery: the user wanted to be
+  able to tell when the auto-triggered scan finishes, and for detected
+  items to already be sitting in the list "for the user to review"
+  without needing to babysit or switch tabs to find out.
+  - **Progress bar**: `browseScanTotal`/`browseScanDone` (new, right next
+    to `browseQueue` in `AHQuickPost.lua`) count "how many itemIDs has
+    this AH visit's auto-discovery queued so far" vs. "how many has the
+    ticker gotten to" - `done` increments the moment an item is dequeued
+    and handed to `StartLiveScan`, an approximation of "fully scanned"
+    rather than a confirmed round-trip against the real search-results
+    event (tracking that would need per-item completion bookkeeping this
+    feature doesn't otherwise need). Both reset - to `#browseQueue`, not
+    flatly to 0, so a non-empty leftover queue from a previous visit this
+    session can't make `done` outrun `total` - only on a genuinely NEW
+    scan pass (`StartAutoBrowseQuery`, i.e. every `AUCTION_HOUSE_SHOW`),
+    not on every single browse-results event, since later events during
+    the same visit are more of the SAME pass streaming in, not a new one.
+  - `RefreshScanStatus` (another forward-declared-early local, same exact
+    reason/pattern as `RefreshBaitTab` in the v2.49 entry above - the
+    counters live and get updated lexically long before
+    `CreateFlaggedWindow` exists) starts as a real no-op function, not
+    nil - scanning can start before the window itself is ever created
+    (auto-show off, player hasn't opened it manually yet), so a bare nil
+    local would error on the very first call rather than just quietly
+    doing nothing.
+  - The status text + `StatusBar` sit in `CreateFlaggedWindow` between the
+    tab buttons and `countText`, parented to `window` directly (not
+    either `flaggedModeFrames`/`baitModeFrames` group) so they stay
+    visible no matter which tab is active - this is reporting on the
+    whole window's own background scan, not either tab's own content.
+    Window height bumped 620 -> 650 to fit the new row pushing everything
+    below it down (same "estimate, bump if still clipped" convention as
+    every other fixed size constant in this project).
+  - **Bait Auctions tab now refreshes unconditionally**, not just while
+    it's the active tab - `RefreshBaitTab`'s existing 3-second poll
+    (`window`'s own `OnUpdate`, added in v2.48) no longer gates on
+    `window.mode == "bait"` first. This is pure texture/text/anchor work,
+    harmless to do while the tab's own frame is hidden, and means the
+    list is already current by the time the player switches over, not
+    starting to populate only at that moment.
+  - **Live count on the tab button itself** (`"Bait Auctions (3)"`, or
+    plain `"Bait Auctions"` at zero) - `window.baitTabButton` is now
+    stored on the window (previously a function-local only) so
+    `RefreshBaitTab` can update its text directly, giving the player a
+    passive signal there's something to review without needing to
+    actually switch tabs to find out.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

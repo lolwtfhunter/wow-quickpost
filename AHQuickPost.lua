@@ -467,6 +467,31 @@ local browseQueue = {}      -- itemIDs, FIFO order
 local browseQueued = {}     -- [itemID] = true, membership check for browseQueue
 local MAX_BROWSE_QUEUE = 300 -- defensive cap - a very broad browse can match far more items than are worth queuing at ~1 scan/2s anyway
 
+-- Progress counters for the Flagged window's scan-status bar (see
+-- CreateFlaggedWindow below) - "how many itemIDs has this AH visit's auto-
+-- discovery queued up so far" vs. "how many of those has the ticker
+-- actually gotten to". `browseScanDone` counts an item the moment the
+-- ticker dequeues it and calls StartLiveScan - an approximation of "fully
+-- scanned", not a confirmed round-trip against the actual search-results
+-- event, since tracking the latter would need per-item completion
+-- bookkeeping this feature doesn't otherwise need. Both reset to 0 only
+-- when a genuinely NEW scan pass starts (AUCTION_HOUSE_SHOW, see
+-- StartAutoBrowseQuery below) - NOT on every single browse-results event,
+-- since later events during the same AH visit are more of the SAME pass
+-- (streaming in more rows as the player scrolls/types), not a new one.
+local browseScanTotal = 0
+local browseScanDone = 0
+-- Forward-declared here (earlier than usual - see the exact forward-
+-- declaration lexical-scoping gotcha this project has documented several
+-- times already) because EnqueueBrowseResults/the ticker below both run
+-- lexically long before CreateFlaggedWindow exists further down this
+-- file, where the real body gets assigned. Starts as a safe no-op (not
+-- nil) rather than needing an `if RefreshScanStatus then` guard at every
+-- call site - scanning can start well before the window itself is ever
+-- created (e.g. if auto-show is off and the player hasn't opened it
+-- manually yet), so a plain nil would error on the very first call.
+local RefreshScanStatus = function() end
+
 local function EnqueueBrowseResults()
     if not C_AuctionHouse.GetBrowseResults then return end
     local ok, results = pcall(C_AuctionHouse.GetBrowseResults)
@@ -476,8 +501,10 @@ local function EnqueueBrowseResults()
         if itemID and not browseQueued[itemID] and #browseQueue < MAX_BROWSE_QUEUE then
             browseQueued[itemID] = true
             table.insert(browseQueue, itemID)
+            browseScanTotal = browseScanTotal + 1
         end
     end
+    RefreshScanStatus()
 end
 
 if NewAH then
@@ -506,6 +533,14 @@ end
 -- before assuming EnqueueBrowseResults or the scanner itself is at fault.
 local function StartAutoBrowseQuery()
     if not (db.baitDetectEnabled and C_AuctionHouse.SendBrowseQuery) then return end
+    -- A fresh AH visit is a fresh scan pass for the progress bar's
+    -- purposes, even if the queue from a previous visit this same session
+    -- hadn't fully drained - `total` starts from whatever's still
+    -- genuinely queued (not 0), so a non-empty leftover queue can't make
+    -- `done` outrun `total` the moment the ticker resumes draining it.
+    browseScanTotal = #browseQueue
+    browseScanDone = 0
+    RefreshScanStatus()
     pcall(C_AuctionHouse.SendBrowseQuery, {
         searchString = "",
         minLevel = 0,
@@ -547,6 +582,8 @@ watchlistTicker:SetScript("OnUpdate", function(self, elapsed)
         local itemID = table.remove(browseQueue, 1)
         browseQueued[itemID] = nil
         StartLiveScan(itemID)
+        browseScanDone = browseScanDone + 1
+        RefreshScanStatus()
         return
     end
 
@@ -1645,6 +1682,15 @@ RefreshBaitTab = function()
     else
         flaggedWindow.baitEmptyText:Hide()
     end
+
+    -- Visible from the Flagged tab too (this button is never part of
+    -- either mode-frames group - see SetMode - so it's always shown),
+    -- specifically so a detection that happens while the player's looking
+    -- at the OTHER tab is still noticeable without needing to blindly
+    -- click over and check.
+    if flaggedWindow.baitTabButton then
+        flaggedWindow.baitTabButton:SetText(#entries > 0 and ("Bait Auctions (%d)"):format(#entries) or "Bait Auctions")
+    end
 end
 
 RefreshFlaggedWindow = function()
@@ -1774,7 +1820,7 @@ local function CreateFlaggedWindow()
     local anchorFrame = AuctionHouseFrame or AuctionFrame
 
     local window = CreateFrame("Frame", "AHQuickPostFlaggedWindow", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    window:SetSize(280, 620)
+    window:SetSize(280, 650) -- +30 over the old 620 to fit the new scan-status row pushing everything below it down - estimate, bump further if it still looks clipped in-game
     window:SetPoint("TOPLEFT", anchorFrame, "TOPRIGHT", 4, 0)
     window:SetMovable(true)
     window:EnableMouse(true)
@@ -1814,9 +1860,55 @@ local function CreateFlaggedWindow()
     baitTabButton:SetSize(90, 20)
     baitTabButton:SetPoint("LEFT", flaggedTabButton, "RIGHT", 4, 0)
     baitTabButton:SetText("Bait Auctions")
+    window.baitTabButton = baitTabButton -- so RefreshBaitTab (below) can show a live count on it, visible even while the Flagged tab is the one active
+
+    -- Scan-status row - visible regardless of which tab is active (not
+    -- parented into either flaggedModeFrames/baitModeFrames group below),
+    -- since it's reporting on the auto-discovery scan this whole window
+    -- kicks off on every AH visit (see StartAutoBrowseQuery), not on
+    -- whichever tab's own content happens to be showing right now. Hidden
+    -- entirely whenever there's nothing to report (browseScanTotal == 0 -
+    -- bait detection off, or no browse results queued yet).
+    local scanStatusText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    scanStatusText:SetPoint("TOPLEFT", flaggedTabButton, "BOTTOMLEFT", 2, -8)
+    scanStatusText:SetText("")
+    scanStatusText:Hide()
+    window.scanStatusText = scanStatusText
+
+    local scanStatusBar = CreateFrame("StatusBar", nil, window)
+    scanStatusBar:SetSize(LIST_WIDTH + 36, 10) -- same width as listFrame below
+    scanStatusBar:SetPoint("TOPLEFT", scanStatusText, "BOTTOMLEFT", 0, -3)
+    scanStatusBar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    scanStatusBar:SetStatusBarColor(0.3, 0.6, 1.0, 0.9)
+    scanStatusBar:SetMinMaxValues(0, 1)
+    scanStatusBar:SetValue(0)
+    local scanStatusBarBG = scanStatusBar:CreateTexture(nil, "BACKGROUND")
+    scanStatusBarBG:SetAllPoints(true)
+    scanStatusBarBG:SetColorTexture(0.1, 0.1, 0.1, 0.6)
+    scanStatusBar:Hide()
+    window.scanStatusBar = scanStatusBar
+
+    RefreshScanStatus = function()
+        if not flaggedWindow then return end
+        local total, done = browseScanTotal, browseScanDone
+        if total <= 0 then
+            scanStatusText:Hide()
+            scanStatusBar:Hide()
+            return
+        end
+        scanStatusText:Show()
+        scanStatusBar:Show()
+        scanStatusBar:SetMinMaxValues(0, total)
+        scanStatusBar:SetValue(math.min(done, total))
+        if done >= total then
+            scanStatusText:SetText(("AH scan complete (%d items checked)"):format(total))
+        else
+            scanStatusText:SetText(("Scanning AH listings: %d / %d"):format(done, total))
+        end
+    end
 
     local countText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    countText:SetPoint("TOPLEFT", flaggedTabButton, "BOTTOMLEFT", 2, -8)
+    countText:SetPoint("TOPLEFT", scanStatusBar, "BOTTOMLEFT", 0, -8)
     countText:SetText("0 item(s) flagged for Auction")
     window.countText = countText
 
@@ -2062,15 +2154,17 @@ local function CreateFlaggedWindow()
     baitTabButton:SetScript("OnClick", function() SetMode("bait") end)
     SetMode("flagged")
 
-    -- While the Bait Auctions tab is the one showing, refresh it every
-    -- few seconds so newly detected items (from the watchlist scanner or
-    -- the player's own browsing) show up without needing to click away
-    -- and back - UpdateBaitCache itself can't call RefreshBaitTab
-    -- directly (it runs long before this file's forward-declared
-    -- RefreshBaitTab local is assigned), so this polls instead.
+    -- Refreshed every few seconds UNCONDITIONALLY, not just while the Bait
+    -- Auctions tab happens to be the one showing - per the user's explicit
+    -- ask, a newly detected bait item should already be sitting in that
+    -- list, ready to review, whenever they switch over, not only starting
+    -- to populate at the moment they click the tab. UpdateBaitCache itself
+    -- can't call RefreshBaitTab directly (it runs long before this file's
+    -- forward-declared RefreshBaitTab local is assigned), so this polls
+    -- instead - cheap even while hidden, since it's just texture/text/
+    -- anchor updates, nothing that depends on the frame being shown.
     local baitRefreshElapsed = 0
     window:SetScript("OnUpdate", function(self, elapsed)
-        if window.mode ~= "bait" then return end
         baitRefreshElapsed = baitRefreshElapsed + elapsed
         if baitRefreshElapsed < 3 then return end
         baitRefreshElapsed = 0

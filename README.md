@@ -84,8 +84,13 @@ standalone - no other addon required.
   fed automatically by a background scan the moment the Auction House
   opens (no search needed), plus a **Bait Auction Watchlist** (Options
   panel) scanned round-robin the whole time it stays open, plus whatever
-  you browse/search manually on top of either of those. The only action
-  needed from you is deciding whether to buy. Each row's **Buy All**
+  you browse/search manually on top of either of those. A progress bar
+  under the tabs shows the current scan's status ("Scanning AH listings:
+  X / Y") until it finishes, and the **Bait Auctions** tab button itself
+  shows a live count (e.g. "Bait Auctions (3)") the moment anything's
+  detected - visible from the Flagged tab too, so you don't have to
+  switch over just to check. The only action needed from you is deciding
+  whether to buy. Each row's **Buy All**
   button buys out every one of that item's detected bait listings at
   once (commodities and individual item auctions both work), always
   behind a confirmation popup showing the real total cost first - nothing
