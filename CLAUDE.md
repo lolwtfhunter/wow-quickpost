@@ -83,6 +83,17 @@ Key facts the workflow depends on:
   current content rather than drafting something new from scratch, and
   keep README.md itself up to date as features change so the two don't
   drift apart.
+- **The description editor's content format is controlled by a dropdown
+  reading "Markdown" or "WYSIWYG", next to the toolbar - it is NOT an
+  HTML field, even though it also has a WYSIWYG rich-text mode.** Pasting
+  HTML in (in either mode) renders broken garbage - literal
+  `rel="noopener noreferrer"` text, escaped `</a\>` fragments, etc. -
+  confirmed by trying it. Write plain Markdown (`#`/`##` headings,
+  `**bold**`, `- ` bullets, `[text](url)` links, backtick code spans) and
+  paste it in while the dropdown reads **Markdown**, then flip to
+  **WYSIWYG** to preview it rendered correctly before Save. The `</>` icon
+  next to that dropdown is a snippet search/insert tool, not a source/HTML
+  view toggle - don't use it for this.
 
 ## SavedVariables / settings persistence
 
