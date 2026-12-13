@@ -310,9 +310,9 @@ automatically the moment you open one, or on demand.
 
 ## AH QuickSuggest (is this worth keeping?)
 
-A quiet hint on items sitting in your own bags that probably aren't worth
-keeping - never a vendor's stock, an Auction House listing, or anyone
-else's gear, only items you actually own right now.
+A quiet hint on items sitting in your own bags - whether it's probably
+worth keeping or not - never a vendor's stock, an Auction House listing,
+or anyone else's gear, only items you actually own right now.
 
 - Hover anything in your bags. If it qualifies (see below), a bold, boxed
   tooltip note appears under an "AH QuickPost" title, so it's unmistakable
@@ -333,10 +333,15 @@ else's gear, only items you actually own right now.
     AH QuickPost's own live price scan already has price data for that
     item, a second line shows exactly how much more (or less) it's worth
     there vs. vendoring it, e.g. "vs. Vendor: +2g 15s 40c" in green (worth
-    more at auction) or red (worth less). No data yet for that item? The
-    line just doesn't show - never a guessed or fake number.
-- **Equippable gear**: only suggested if it's not a useful upgrade over
-  what's in the matching slot(s). "Useful upgrade" is a heuristic, not a
+    more at auction) or red (worth less). No comparison data yet for that
+    item? Falls back to showing just the vendor price alone instead of no
+    value at all.
+  - **A genuine keeper** (see "Equippable gear" below) shows "Worth
+    keeping" instead - same value line as above, shown for reference, but
+    no action key hint, since nothing's actually being suggested.
+- **Equippable gear**: whether it's a useful upgrade over what's in the
+  matching slot(s) decides which of the above shows - a sell suggestion if
+  not, "Worth keeping" if so. "Useful upgrade" is a heuristic, not a
   guarantee: item level, plus a stat comparison weighted toward whichever
   of Intellect vs. Strength/Agility your *own currently equipped gear*
   already favors (no class/spec lookup - it reads your actual itemization
@@ -346,9 +351,11 @@ else's gear, only items you actually own right now.
   hybrid class's ranged slot (Paladin/Druid/Shaman/Death Knight can never
   equip a ranged weapon there regardless of its stats, so one is always
   suggested rather than wrongly scored against the Relic). It deliberately
-  leaves a margin for close calls/sidegrades rather than flagging them -
-  always worth a second look before selling something valuable, especially
-  a trinket/proc effect the stat math can't see.
+  leaves a margin for close calls/sidegrades rather than flagging them as
+  worth selling - always worth a second look before selling something
+  valuable, especially a trinket/proc effect the stat math can't see (a
+  "Worth keeping" note doesn't mean the math is certain, just that nothing
+  tipped it the other way).
 - **Everything else** (trade goods, consumables, junk, tabards, bags,
   etc.): no "upgrade" concept applies, so it's suggested whenever it's
   worth something *either* to a vendor *or* on the Auction House - an item

@@ -2342,6 +2342,44 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     `RefreshBaitTab` can update its text directly, giving the player a
     passive signal there's something to review without needing to
     actually switch tabs to find out.
+- **v2.54: AH QuickSuggest now shows a value line on EVERY qualifying
+  item, including genuine keepers - not just ones worth selling.**
+  Reported with a screenshot of "Ragged John's Neverending Cup" (a
+  trinket Forever Leveling BiS itself scored "Best in Slot", +36.6/+34%)
+  that got no AH QuickSuggest box at all. Investigated via `/qs debug`
+  reasoning rather than assumed broken: the item genuinely IS a useful
+  upgrade by this addon's own heuristic too (matching BiS's independent
+  verdict) - AH QuickSuggest was correctly staying silent on a keeper, by
+  its original design ("only ever speaks up to suggest selling something
+  NOT worth keeping"). Asked the user directly which of two things they
+  wanted before changing anything (same "confirm which of these it is
+  before changing anything - don't assume it's a bug" caution as the
+  still-unresolved v2.46 case above): verify via `/qs debug` that this was
+  working as designed, or deliberately widen the feature's scope to show
+  value info on every item regardless. They chose the latter.
+  - `AddSuggestionLine` gained an optional `isKeeper` parameter (gear path
+    only - non-gear has no "upgrade" concept, so it's always falsy there).
+    `OnTooltipItem`'s gear branch no longer `return`s (show nothing) when
+    `IsNotUsefulUpgrade` says the item IS useful - it now calls
+    `AddSuggestionLine` with `isKeeper = true` instead, which shows the
+    exact same value computation as a real suggestion would, just with
+    neutral "Worth keeping" wording and no action-key hint (nothing is
+    actually being suggested, so a key to press would be misleading).
+  - **Also fixed a related, previously-silent gap while making this
+    change**: an unbound item with NO live Auction House data at all used
+    to show "Suggestion: Auction House" (or, now, "Worth keeping") with
+    literally no value line beside it - the vs.-Vendor diff was the only
+    value ever shown for an unbound item, and it simply didn't exist yet
+    without market data. Now falls back to showing the vendor price alone
+    in that case (same fallback the soulbound branch already had),
+    consistent with the user's "always show vendor/auction value" ask -
+    previously this was treated as acceptable ("no data yet - the line
+    just doesn't show"), but that acceptance was really about the
+    *comparison* being unavailable, not about dropping the vendor price
+    too.
+  - `/qs debug`'s final verdict line reworded to match
+    ("...'Worth keeping' (value info only, no action) should show"
+    instead of implying nothing shows at all).
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

@@ -610,12 +610,20 @@ local function AddUnsoldReturnLine(tooltip, itemID, sellPrice)
     AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Letter_15", label, value, dim)
 end
 
-local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPrice)
+-- `isKeeper`, optional: true when the item IS a useful upgrade (gear path
+-- only - non-gear has no "upgrade" concept, so it's always falsy there).
+-- Per the user's explicit ask, a genuinely good item still gets a value
+-- line (neutral "Worth keeping" wording, no action key hint, since
+-- there's nothing being suggested) rather than the box staying completely
+-- silent the way it used to whenever an item was a keeper. The value
+-- itself is computed exactly the same way either way - this only changes
+-- the wording/framing, never the underlying price data.
+local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPrice, isKeeper)
     -- A soulbound item with no vendor value either can't be vendored (no
-    -- price) or auctioned (soulbound) - genuinely nothing to suggest, so
-    -- don't show an empty/misleading "Vendor it" box for it. Centralized
-    -- here (not duplicated at each OnTooltipItem call site) so it guards
-    -- both the gear and non-gear suggestion paths the same way.
+    -- price) or auctioned (soulbound) - genuinely nothing to show either
+    -- way, keeper or not. Centralized here (not duplicated at each
+    -- OnTooltipItem call site) so it guards both the gear and non-gear
+    -- paths the same way.
     if isSoulbound and not (sellPrice and sellPrice > 0) then return end
 
     -- Read BEFORE adding our own entry - whether a "Flagged for..." box
@@ -632,13 +640,26 @@ local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPr
         -- leaving the box with no value at all.
         local value = (sellPrice and sellPrice > 0) and
             { label = "Vendor Price:", text = FormatMoneyAbs(sellPrice) } or nil
-        AHQuickShared.AddBoxedTooltipLine(tooltip, SUGGESTION_PRESET, "Interface\\Icons\\INV_Misc_Coin_02",
-            ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""), value, dim)
+        local text = isKeeper and "Worth keeping"
+            or ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or "")
+        AHQuickShared.AddBoxedTooltipLine(tooltip, SUGGESTION_PRESET, "Interface\\Icons\\INV_Misc_Coin_02", text, value, dim)
         return
     end
 
     local preferVendor, diff = EvaluateSuggestion(link, itemID, sellPrice)
-    if preferVendor then
+    -- No live Auction House data to compare against? Still worth showing
+    -- SOME number rather than leaving the value row blank - fall back to
+    -- the vendor price alone, same as the soulbound branch above already
+    -- does. Previously this case showed no value at all - that was about
+    -- the vs.-Vendor comparison specifically still being unavailable, not
+    -- about omitting the vendor price too.
+    if not diff and sellPrice and sellPrice > 0 then
+        diff = { label = "Vendor Price:", text = FormatMoneyAbs(sellPrice) }
+    end
+
+    if isKeeper then
+        AHQuickShared.AddBoxedTooltipLine(tooltip, SUGGESTION_PRESET, "Interface\\Icons\\INV_Misc_Coin_02", "Worth keeping", diff, dim)
+    elseif preferVendor then
         AHQuickShared.AddBoxedTooltipLine(tooltip, SUGGESTION_PRESET, "Interface\\Icons\\INV_Misc_Coin_02",
             ("Suggestion: Vendor it%s"):format(key and (" (" .. key .. ")") or ""), diff, dim)
     else
@@ -707,9 +728,13 @@ local function OnTooltipItem(tooltip)
     local slotIDs = equipLoc and equipLoc ~= "" and GetCandidateSlotIDs(equipLoc)
 
     if slotIDs then
-        -- Real equippable gear - compare it against what's equipped.
-        if not IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, itemMinLevel) then return end
-        AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key, link, itemID, sellPrice)
+        -- Real equippable gear - compare it against what's equipped. Used
+        -- to just `return` (show nothing) when it WAS a useful upgrade -
+        -- now shows a neutral "Worth keeping" value line instead, per the
+        -- user's ask to always see vendor/auction value, not just on
+        -- items worth selling.
+        local notUseful = IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, itemMinLevel)
+        AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key, link, itemID, sellPrice, not notUseful)
     else
         -- Non-gear (trade goods, consumables, junk, tabards, bags, etc.) -
         -- there's no "upgrade" concept here, just a nudge to flag it one way
@@ -844,7 +869,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Adds a bold, boxed tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable. An Auction House suggestion also shows how it compares to the vendor price (+/- gold) whenever Auctionator, Auctioneer, or AH QuickPost's own live price scan already has data for that item. Separately, if a posted auction expires unsold and Blizzard mails the item back to you, its tooltip gets a 'Didn't sell last time' note once you take it from the mailbox - purely a nudge to consider vendoring it, never a restriction on auctioning it again. Don't want a suggestion (or that note) on a specific item? Hover it and press the ignore key below - reversible any time.")
+    subtitle:SetText("Adds a bold, boxed tooltip line to items in your own bags - 'Vendor it' or 'Auction House' when it's not worth keeping, 'Worth keeping' (value shown for reference, no action) when it is - styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, whether it's a useful upgrade over what you already have equipped decides which of those two shows (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), there's no upgrade concept, so it always shows a sell suggestion for anything sellable that isn't flagged yet. Always worth a second look before selling something valuable. An Auction House value also shows how it compares to the vendor price (+/- gold) whenever Auctionator, Auctioneer, or AH QuickPost's own live price scan already has data for that item - falls back to just the vendor price alone when that data isn't available yet. Separately, if a posted auction expires unsold and Blizzard mails the item back to you, its tooltip gets a 'Didn't sell last time' note once you take it from the mailbox - purely a nudge to consider vendoring it, never a restriction on auctioning it again. Don't want a line (or that note) on a specific item? Hover it and press the ignore key below - reversible any time.")
 
     local profileListText, RefreshProfiles = AHQuickShared.BuildProfileSection(panel, subtitle,
         "AHQuickSuggestProfileDropdown", "AHQUICKSUGGEST", "AH QuickSuggest",
@@ -1167,7 +1192,8 @@ local function PrintItemDebug()
             debugOut.myScore, debugOut.equippedScore or 0, debugOut.threshold or 0, UPGRADE_MARGIN * 100))
     end
     print(("  Verdict: %s%s"):format(
-        notUseful and "NOT a useful upgrade - suggestion should show" or "IS a useful upgrade - no suggestion",
+        notUseful and "NOT a useful upgrade - 'Suggestion: Vendor it/Auction House' should show"
+            or "IS a useful upgrade - 'Worth keeping' (value info only, no action) should show",
         debugOut.reason and (" (" .. debugOut.reason .. ")") or ""))
 end
 
