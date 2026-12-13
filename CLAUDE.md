@@ -2380,6 +2380,31 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
   - `/qs debug`'s final verdict line reworded to match
     ("...'Worth keeping' (value info only, no action) should show"
     instead of implying nothing shows at all).
+- **v2.55: the "Didn't sell last time" note (v2.51) wasn't appearing for
+  real unsold-auction returns - reported by the user after collecting a
+  couple of items back from the mailbox that were definitely unsold
+  auctions.** The v2.51 writeup already flagged this exact risk as
+  unverified: `AUCTION_HOUSE_MAIL_SENDERS` only ever had `"Auction House"`
+  in it, an assumption this private "Forever" server may not actually
+  use. Since the items were already fully collected into bags by the time
+  this was reported, the mail itself is gone - there's no retroactive way
+  to detect those SPECIFIC returns (`CheckMailboxForUnsoldReturns` only
+  ever reacts to mail still sitting in the live inbox; it was never meant
+  to be a persistent log of past posts, see the v2.51 design rationale
+  above) - so this fix is about every FUTURE occurrence, not those two
+  items.
+  - `CheckMailboxForUnsoldReturns` now also diagnoses the gap instead of
+    silently missing it: any mail shaped exactly like an unsold return
+    (an item attached, no money, no COD) but from a sender NOT in
+    `AUCTION_HOUSE_MAIL_SENDERS` now prints the real sender name/subject
+    to chat once per distinct sender+subject (deduped via a separate
+    `seenUnknownItemMail` table, so it doesn't spam on every
+    `MAIL_INBOX_UPDATE` while the mail sits unread). Next time this
+    happens, the real sender string this server uses will show up in
+    chat with no `/dump` needed - add it to `AUCTION_HOUSE_MAIL_SENDERS`
+    once known. A real false positive (an ordinary player gift with no
+    money attached) is possible but unlikely, given how specific "item
+    attached, zero money, zero COD" already is.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

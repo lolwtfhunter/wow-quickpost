@@ -559,13 +559,27 @@ local AUCTION_HOUSE_MAIL_SENDERS = {
 -- failure direction for a purely informational suggestion anyway.
 local seenUnsoldMail = {}
 
+-- Dedup for the diagnostic print below only - separate from
+-- seenUnsoldMail since this tracks "have we already told the player about
+-- THIS unrecognized sender/subject", not "have we already counted this
+-- mail as a return".
+local seenUnknownItemMail = {}
+
 local function CheckMailboxForUnsoldReturns()
     if not (GetInboxNumItems and GetInboxHeaderInfo and GetInboxItem) then return end
     local numItems = GetInboxNumItems()
     for i = 1, numItems do
         local _, _, sender, subject, money, CODAmount, _, itemCount = GetInboxHeaderInfo(i)
-        if itemCount and itemCount > 0 and (not money or money == 0) and (not CODAmount or CODAmount == 0)
-            and sender and AUCTION_HOUSE_MAIL_SENDERS[sender] then
+        -- "Item attached, no money" is the exact shape an unsold auction
+        -- return takes - checked independent of the sender match below,
+        -- so a sender this addon doesn't recognize can still be reported
+        -- (see the diagnostic branch) instead of just silently missed,
+        -- which is exactly the gap a user report traced back to: this
+        -- client's real Auction House mail sender turned out not to be
+        -- the assumed "Auction House" string.
+        local looksLikeItemOnlyMail = itemCount and itemCount > 0
+            and (not money or money == 0) and (not CODAmount or CODAmount == 0)
+        if looksLikeItemOnlyMail and sender and AUCTION_HOUSE_MAIL_SENDERS[sender] then
             for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
                 local _, itemID, _, count = GetInboxItem(i, a)
                 if itemID then
@@ -575,6 +589,20 @@ local function CheckMailboxForUnsoldReturns()
                         db.unsoldReturns[itemID] = (db.unsoldReturns[itemID] or 0) + (count or 1)
                     end
                 end
+            end
+        elseif looksLikeItemOnlyMail and sender and not AUCTION_HOUSE_MAIL_SENDERS[sender] then
+            -- Printed once per distinct sender/subject (not once per scan,
+            -- which would spam every MAIL_INBOX_UPDATE while the mail sits
+            -- unread) so the real sender name this server actually uses
+            -- shows up in chat without the player needing to run /dump
+            -- themselves. A real false positive here (an ordinary player
+            -- gift that happens to carry no money) is possible but
+            -- unlikely - "item attached, no money" is already a fairly
+            -- specific shape.
+            local diagKey = ("unknown|%d|%s|%s"):format(i, sender, subject or "")
+            if not seenUnknownItemMail[diagKey] then
+                seenUnknownItemMail[diagKey] = true
+                print(PREFIX .. ("Saw mail with an item and no money attached from '%s' (subject: '%s') - not recognized as an Auction House return. If this WAS an unsold auction coming back, tell me so '%s' can be added to the recognized sender list."):format(sender, subject or "", sender))
             end
         end
     end
