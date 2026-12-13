@@ -34,17 +34,23 @@ jobs:
 
       - name: Build changelog
         run: |
+          # Full commit messages (subject + body), not just the one-line
+          # subject - this project's own commit bodies already explain the
+          # "why" behind each change in detail (bug root causes, user asks,
+          # etc.), so reusing them here gives CurseForge players a real
+          # changelog instead of a terse list of titles. The Co-Authored-By
+          # trailer is stripped since it's not meaningful to a player.
+          # markdown (not text) so the "## subject" headings actually render.
           PREV_TAG=$(git describe --tags --abbrev=0 "${{ github.ref_name }}^" 2>/dev/null || echo "")
-          if [ -n "$PREV_TAG" ]; then
-            git log --pretty="- %s" "${PREV_TAG}..${{ github.ref_name }}" > changelog.txt
-          else
-            git log --pretty="- %s" "${{ github.ref_name }}" > changelog.txt
-          fi
+          RANGE="${PREV_TAG:+${PREV_TAG}..}${{ github.ref_name }}"
+          git log --pretty=format:"## %s%n%n%b" "$RANGE" \
+            | grep -v '^Co-Authored-By:' \
+            > changelog.txt
           jq -n \
             --rawfile changelog changelog.txt \
             --arg displayName "AH QuickPost ${{ github.ref_name }}" \
             --argjson gameVersions "[${GAME_VERSION_ID}]" \
-            '{changelog: $changelog, changelogType: "text", displayName: $displayName, gameVersions: $gameVersions, releaseType: "release"}' \
+            '{changelog: $changelog, changelogType: "markdown", displayName: $displayName, gameVersions: $gameVersions, releaseType: "release"}' \
             > metadata.json
 
       - name: Upload to CurseForge

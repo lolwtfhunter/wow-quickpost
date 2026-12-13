@@ -1,10 +1,12 @@
 # AH QuickPost - project notes
 
-WoW addon with three independent features: AH QuickPost (Auction House
-posting), AH QuickMail (flag items anywhere, quick-mail them to an alt),
-and AH QuickVendor (flag items anywhere, auto-sell them to a vendor). See
-README.md for what the addon actually does. This file is operational notes
-for working on the repo itself, not user-facing documentation.
+WoW addon with four independent features: AH QuickPost (Auction House
+posting, plus the Flagged for Auction window), AH QuickMail (flag items
+anywhere, quick-mail them to an alt), AH QuickVendor (flag items anywhere,
+auto-sell them to a vendor), and AH QuickSuggest (tooltip hints on items
+that probably aren't worth keeping). See README.md for what the addon
+actually does. This file is operational notes for working on the repo
+itself, not user-facing documentation.
 
 ## CurseForge release process
 
@@ -57,6 +59,30 @@ Key facts the workflow depends on:
   re-investigating. Old files are deleted manually in the web UI
   (`authors.curseforge.com` > this project > Files) as needed; don't
   attempt to automate it in the release workflow.
+- **The per-file changelog is built from full commit messages (subject +
+  body), not just subjects** - this project's own commit bodies already
+  explain the "why" behind each change in real detail, so the workflow's
+  "Build changelog" step reuses them verbatim (`git log --pretty=format:"##
+  %s%n%n%b"` since the previous tag, with the `Co-Authored-By:` trailer
+  stripped) rather than reducing each release to a bare list of one-line
+  titles. `changelogType` is `"markdown"` (not `"text"`) so the `##`
+  headings actually render as headings on the CurseForge file page. This
+  means: **write real, informative commit messages** (as already practiced
+  throughout this project) - they are now directly user-facing release
+  notes, not just internal history.
+- **There is no API to update the CurseForge project's own description/
+  About page** - confirmed by the same Upload API docs reading above; the
+  documented endpoints only ever touch a FILE's own metadata (changelog,
+  display name, release type) or project-level game-version/dependency/
+  localization settings, never the project's own markdown description.
+  Keeping that page current has to be done by hand in
+  `authors.curseforge.com`'s project settings editor (a different part of
+  the site than the broken file-upload button above - this part does
+  work). `README.md` is the source of truth for what to put there - when
+  asked to refresh the CurseForge description, start from README.md's
+  current content rather than drafting something new from scratch, and
+  keep README.md itself up to date as features change so the two don't
+  drift apart.
 
 ## SavedVariables / settings persistence
 

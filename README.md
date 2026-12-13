@@ -23,6 +23,18 @@ assign it to.
 > but its settings as blank/default instead of what you'd actually
 > configured. Do one full relog per character after updating to pick up
 > the fix cleanly.
+>
+> **Updating from 2.32 or earlier?** Flagging now has a third category -
+> Auction - alongside Mail and Vendor, plus a new Flagged for Auction
+> window at the Auction House (see AH QuickPost below). By default, AH
+> QuickMail's existing flag key (`HOME`) now flags an item for BOTH
+> mailing and the Auction window at once, instead of mail only - if
+> you'd rather keep a separate Mail-only key and a separate Auction-only
+> key like before, turn on "Granular Mail/Auction Keybinds" in AH
+> QuickPost's Options panel (Mail/Auction Flagging section), which
+> reveals two more keybind rows. Also new: grey (Poor-quality) items are
+> now auto-flagged for AH QuickVendor by default - turn this off with
+> `/qv autogrey off` if you'd rather flag grey items yourself.
 
 ## AH QuickPost (Auction House)
 
@@ -45,10 +57,33 @@ standalone - no other addon required.
   duration override (e.g. always the longest duration for BoE gear, always
   the shortest for reagents) instead of the general duration - set to
   "Default" to fall back to the general duration again.
+- **Flagged for Auction window**: flag items anywhere (see "Mail/Auction
+  Flagging" below - shared with AH QuickMail) and a streamlined window
+  opens automatically alongside the Auction House listing every flagged
+  item still sitting in your bags. Click a row (or hover it and press
+  your post key, same as from your bags) to select it - the panel below
+  the list always shows the suggested price, duration, total, estimated
+  deposit, and the net return both if it sells and if it doesn't (deposit
+  refunds are assumed lost either way the window shows it, not assumed
+  refunded - see Est. deposit below), updating live as you adjust
+  anything. Both the price (gold/silver/copper, same widget as Trade/
+  Mail/Guild Bank) and the duration are editable right there if you want
+  something other than the auto-computed suggestion for this one post.
+  Posting removes the item from the list automatically once it's
+  confirmed gone from your bags, and auto-advances to the next flagged
+  item. Turn auto-show off (or bring the window back up manually) with
+  `/qp window` or in the Options panel.
+- **Mail/Auction Flagging**: one key (default `HOME`, AH QuickMail's) flags
+  an item for both mailing and this window at once - the combination most
+  people want. Turn on "Granular Mail/Auction Keybinds" (same Options
+  section) for two separate keys instead - Mail-only and Auction-only -
+  if you want finer control. All of these keybind rows live together in
+  this one Options panel section, regardless of which feature they
+  belong to.
 - Built-in Options panel (`/qp options`) with on-screen descriptions and
   tooltips for every setting - set the post key(s), auction duration (and
-  its BoE/reagent overrides), and undercut amount without editing saved
-  variables by hand.
+  its BoE/reagent overrides), undercut amount, and the Mail/Auction
+  flagging keys, without editing saved variables by hand.
 - **Profiles**: duration/undercut settings live in a named profile instead of
   directly on a character - the same profile list (and the same active
   profile per character) shared with AH QuickMail and AH QuickVendor's
@@ -78,6 +113,10 @@ itself otherwise.
 - `/qp durationboe <1|2|3|default>` - set (or clear) the BoE gear/weapon duration override.
 - `/qp durationreagent <1|2|3|default>` - set (or clear) the reagent duration override.
 - `/qp undercut <copper>` - set how much to undercut the scanned price by.
+- `/qp window` - show or hide the Flagged for Auction window (Auction House must be open).
+- `/qp autowindow on|off` - turn auto-showing that window on Auction House open on or off.
+- `/qp flagged` - print how many items are currently flagged for the Auction window.
+- `/qp clearflags` - clear all Auction-only flags for the current profile (not the combined Mail/Auction flag - see AH QuickMail's `/qm clear`).
 - `/qp profile` or `/qp profile list` - show the current profile, all profiles, the default, and every character's assignment.
 - `/qp profile switch <name>` - switch this character to a profile (creating it if new).
 - `/qp profile delete` - delete the current profile (refuses if it's the only one).
@@ -95,24 +134,37 @@ at any mailbox, attach all of them to outgoing mail in one click and send
 them off to whichever alt you use as a bank or auction character.
 
 - Hover any item and press a key (default `HOME`) to flag or unflag it for
-  mailing. Works anywhere, not just at a mailbox. Flags are stored by item
-  ID (not bag slot), so they survive inventory shuffling and cover
-  anything you pick up later too. **Flags belong to the profile, not the
-  character** - every character on that profile sees and shares the exact
-  same flagged list, and it's never auto-wiped by a reload or an update.
-- **An item can be flagged for mail or for vendoring, never both at once -
-  whichever you flag it for most recently wins**, automatically clearing
-  the other. Flagging something for mail while it's already flagged to
-  vendor (or vice versa) just moves it over, no need to unflag it first.
+  **both mailing and AH QuickPost's Flagged for Auction window at once** -
+  the combination most people want. Works anywhere, not just at a
+  mailbox. Flags are stored by item ID (not bag slot), so they survive
+  inventory shuffling and cover anything you pick up later too. **Flags
+  belong to the profile, not the character** - every character on that
+  profile sees and shares the exact same flagged list, and it's never
+  auto-wiped by a reload or an update.
+- **Want separate Mail-only and Auction-only keys instead of one combined
+  key?** Turn on "Granular Mail/Auction Keybinds" in AH QuickPost's
+  Options panel (Mail/Auction Flagging section, alongside the combined
+  key) - this reveals a Mail-only key and an Auction-only key, each
+  flagging for just that one thing. All three keybind rows (and the
+  granular toggle) live together in that one section regardless of which
+  feature they belong to.
+- **An item can be flagged for mail, vendoring, or the Auction window, but
+  never more than one category at once (the combined Mail/Auction flag
+  counts as both mail and Auction House at the same time) - whichever you
+  flag it for most recently wins**, automatically clearing anything else
+  it was flagged for. Flagging something for mail while it's already
+  flagged to vendor (or vice versa) just moves it over, no need to
+  unflag it first.
 - Flagged items get a small gold dot in the bottom-right corner of their bag
   slot (best-effort - works on Blizzard's default bag buttons and any bag
   addon that still reuses Blizzard's button code/mixins) plus a bold,
-  boxed "Flagged for Mail" tooltip line (gold), which works regardless of
-  bag addon since there's no way to hook a fully custom bag UI's icon
-  drawing. AH QuickVendor's flag (below) uses a different corner and color,
-  so an item flagged for both shows both dots at once without overlapping -
-  though since flagging is now exclusive, you'll only ever see one in
-  practice.
+  boxed tooltip line reading "Flagged for Mail/Auction" (combined),
+  "Flagged for Mail Only", or "Flagged for Auction House" depending which
+  key flagged it - works regardless of bag addon since there's no way to
+  hook a fully custom bag UI's icon drawing. AH QuickVendor's flag (below)
+  uses a different corner and color, so an item flagged for both shows
+  both dots at once without overlapping - though since flagging is
+  mutually exclusive, you'll only ever see one in practice.
 - **Flagged Items list** in the Options panel: every item currently
   flagged for this profile, shown with its icon and name (not just a bare
   item ID), each with its own Remove button. Add an item without it being
@@ -126,7 +178,12 @@ them off to whichever alt you use as a bank or auction character.
   attached by hand.
 - Set a default recipient in the Options panel (under AH QuickPost > Mail) -
   it has the same name autocomplete as Blizzard's own Send Mail recipient
-  box. It auto-fills the recipient box whenever that box is empty - when the
+  box, plus its own "v" suggestion dropdown listing recipients you've used
+  before and every character name this account has logged in with the
+  addon on (the closest available approximation to "my alts", since
+  there's no Blizzard API to list an account's full character roster - a
+  character that's never logged in with the addon present won't appear).
+  It auto-fills the recipient box whenever that box is empty - when the
   Send Mail tab opens, and again each time you press Fill Mail, so sending
   several messages to the same person in a row (once you run out of
   attachment slots) doesn't need retyping the name each time. Typing over it
@@ -147,8 +204,9 @@ them off to whichever alt you use as a bank or auction character.
 ### Commands
 
 - `/qm fill` - same as the Fill Mail button (must be at the Send Mail tab).
-- `/qm clear` - clear all mail flags for the current profile (no confirmation - use the Options panel's Clear All Flags button for that).
+- `/qm clear` - clear all mail flags (combined and Mail-only) for the current profile (no confirmation - use the Options panel's Clear All Flags button for that).
 - `/qm flagged` - print how many items are currently flagged (and their item IDs).
+- `/qm granular on|off` - turn separate Mail-only/Auction-only keybinds on or off (same as the toggle in AH QuickPost's Options panel).
 - `/qm debug` - print which bags get scanned and exactly what Fill Mail finds right now.
 - `/qm profile` or `/qm profile list` - show the current profile, all profiles, the default, and every character's assignment.
 - `/qm profile switch <name>` - switch this character to a profile (creating it if new).
@@ -172,9 +230,17 @@ automatically the moment you open one, or on demand.
   profile, not the character** - every character on that profile sees and
   shares the exact same flagged list, and it's never auto-wiped by a
   reload or an update.
-- **An item can be flagged for mail or for vendoring, never both at once -
-  whichever you flag it for most recently wins**, automatically clearing
-  the other (see AH QuickMail above).
+- **Grey (Poor-quality) items are vendor-flagged automatically by
+  default** - no key press needed for obvious junk. Turn this off with
+  `/qv autogrey off` (or the Options panel toggle) if you'd rather flag
+  grey items yourself, or exempt just one specific grey item from the
+  rule by pressing the vendor flag key on it (press again to bring it
+  back under the automatic rule). A grey item explicitly flagged for mail
+  or the Auction window is never swept up by this rule either way.
+- **An item can be flagged for mail, vendoring, or the Auction window, but
+  never more than one category at once - whichever you flag it for most
+  recently wins**, automatically clearing anything else it was flagged
+  for (see AH QuickMail above).
 - Flagged items get a small red dot in the bottom-left corner of their bag
   slot (same best-effort/compatibility caveats as AH QuickMail's gold dot)
   plus a bold, boxed "Flagged for Vendor" tooltip line (orange) - a
@@ -207,6 +273,7 @@ automatically the moment you open one, or on demand.
 - `/qv flagged` - print how many items are currently flagged (and their item IDs).
 - `/qv debug` - print which bags get scanned and exactly what Sell Flagged finds right now.
 - `/qv autosell on|off` - turn auto-sell-on-vendor-open on or off.
+- `/qv autogrey on|off` - turn the grey (Poor-quality) auto-vendor-flag rule on or off.
 - `/qv profile` or `/qv profile list` - show the current profile, all profiles, the default, and every character's assignment.
 - `/qv profile switch <name>` - switch this character to a profile (creating it if new).
 - `/qv profile delete` - delete the current profile (refuses if it's the only one).
@@ -223,14 +290,16 @@ A quiet hint on items sitting in your own bags that probably aren't worth
 keeping - never a vendor's stock, an Auction House listing, or anyone
 else's gear, only items you actually own right now.
 
-- Hover anything in your bags that isn't already flagged for mail/vendor
-  (if it's already flagged, you'll see that instead - see AH QuickMail/AH
-  QuickVendor above). If it qualifies (see below), a bold, boxed tooltip
-  note appears under an "AH QuickPost" title, so it's unmistakable whose
-  note it is even next to other addons' own tooltip additions (a price
-  scanner's own suggestion, Forever Leveling BiS's own box, etc.) - same
-  boxed treatment as AH QuickMail's/QuickVendor's own flagged lines, so
-  all of AH QuickPost's own tooltip notes read as one consistent family:
+- Hover anything in your bags. If it qualifies (see below), a bold, boxed
+  tooltip note appears under an "AH QuickPost" title, so it's unmistakable
+  whose note it is even next to other addons' own tooltip additions (a
+  price scanner's own suggestion, Forever Leveling BiS's own box, etc.) -
+  same boxed treatment as AH QuickMail's/QuickVendor's own flagged lines,
+  so all of AH QuickPost's own tooltip notes read as one consistent
+  family. An item already flagged for mail/vendor/Auction still gets its
+  suggestion too (shown dimmed, merged into the same box as the "Flagged
+  for..." line above it) rather than being hidden just because it's
+  already been decided one way:
   - **Soulbound** items show "Suggestion: Vendor it" (and your AH
     QuickVendor flag key, if one's bound), plus the vendor sell price
     itself - they can't be posted to the Auction House anyway, so there's
@@ -248,18 +317,23 @@ else's gear, only items you actually own right now.
   of Intellect vs. Strength/Agility your *own currently equipped gear*
   already favors (no class/spec lookup - it reads your actual itemization
   instead, which works for hybrid classes too), plus a check that the
-  item's armor material actually matches what you wear. It deliberately
+  item's armor material actually matches what you wear, and that a ranged
+  weapon (bow/gun/wand/thrown) isn't being compared against a Relic in a
+  hybrid class's ranged slot (Paladin/Druid/Shaman/Death Knight can never
+  equip a ranged weapon there regardless of its stats, so one is always
+  suggested rather than wrongly scored against the Relic). It deliberately
   leaves a margin for close calls/sidegrades rather than flagging them -
   always worth a second look before selling something valuable, especially
   a trinket/proc effect the stat math can't see.
 - **Everything else** (trade goods, consumables, junk, tabards, bags,
   etc.): no "upgrade" concept applies, so it's suggested whenever it's
-  sellable and not already flagged. Quest items are always excluded.
+  worth something *either* to a vendor *or* on the Auction House - an item
+  with no vendor buyer at all ("Sold by no known merchants") still gets a
+  suggestion if the Auction House has real value for it. Quest items are
+  always excluded.
 - Purely informational - it never flags or sells anything itself. You
   still use AH QuickMail's/QuickVendor's own flag keys, or AH QuickPost's
   post key at the Auction House, to actually act on it.
-- An item already flagged for mail or vendor doesn't get a suggestion too
-  - it's already been decided.
 - **Ignore an item's suggestions**: hover any item and press the ignore
   key (default `INSERT`) to stop getting suggestions for that specific
   item - handy for something you're keeping on purpose but isn't worth
