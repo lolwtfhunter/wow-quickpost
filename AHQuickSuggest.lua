@@ -367,9 +367,13 @@ end)
 -- ---------------------------------------------------------------------------
 local UPGRADE_MARGIN = 0.92 -- must score below 92% of the equipped item to count as "not useful" - a deliberate margin so near-equal sidegrades are left for you to judge, not flagged as junk
 
-local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID)
+local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, itemMinLevel)
     local slotIDs = GetCandidateSlotIDs(equipLoc)
     if not slotIDs then return false end -- unsupported slot type - no opinion
+
+    if itemMinLevel and itemMinLevel > 0 and UnitLevel("player") < itemMinLevel then
+        return true -- can't equip this at your current level, regardless of its stats - never useful right now
+    end
 
     if RANGED_WEAPON_LOCS[equipLoc] then
         local occupantLink = GetInventoryItemLink("player", slotIDs[1])
@@ -564,7 +568,7 @@ local function OnTooltipItem(tooltip)
     local bag, slot = FindOwnedBagSlot(itemID)
     if not bag then return end -- not in your own bags - no opinion (vendor stock, AH listing, someone else's gear, etc.)
 
-    local name, _, _, _, _, _, _, _, equipLoc, _, sellPrice, itemClassID, itemSubClassID, bindType = GetItemInfo(link)
+    local name, _, _, _, itemMinLevel, _, _, _, equipLoc, _, sellPrice, itemClassID, itemSubClassID, bindType = GetItemInfo(link)
     if not name then
         -- Item data isn't cached yet (common for something you haven't
         -- inspected before this session) - GetItemInfo returns nothing
@@ -582,7 +586,7 @@ local function OnTooltipItem(tooltip)
 
     if slotIDs then
         -- Real equippable gear - compare it against what's equipped.
-        if not IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID) then return end
+        if not IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, itemMinLevel) then return end
         AddSuggestionLine(tooltip, IsBagItemBound(bag, slot, bindType), key, link, itemID, sellPrice)
     else
         -- Non-gear (trade goods, consumables, junk, tabards, bags, etc.) -

@@ -1832,6 +1832,25 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     `OnTooltipItem(GameTooltip)` once the matching itemID's data lands -
     but only if the tooltip is still showing that SAME item by then (the
     player may have moved on to something else in the meantime).
+- **v2.44: a soulbound weapon below the player's own level requirement
+  still wasn't getting a suggestion** - reported with a screenshot of
+  "Frightalon" (a level-56 One-Hand Dagger, Soulbound, sell price 5g22s),
+  showing Forever Leveling BiS's own "Can't equip: One-Hand Dagger" note
+  but no AH QuickSuggest box at all. Root cause: `IsNotUsefulUpgrade` never
+  considered an item's own `itemMinLevel` (`GetItemInfo`'s 5th return,
+  previously discarded as `_` in `OnTooltipItem`) - it only ever compared
+  scores against whatever's currently equipped, which assumes the item in
+  question is actually equippable right now. A weapon requiring a level
+  above the player's current one is a hard equip-time restriction
+  completely independent of score, exactly like the ranged-weapon/Relic-
+  slot (v2.42) and armor-material-mismatch checks already do - the
+  heuristic just had no equivalent guard for level requirements.
+  - Fix: `IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID,
+    itemMinLevel)` gained a 5th parameter; if `itemMinLevel > 0` and
+    `UnitLevel("player") < itemMinLevel`, it returns true (not useful)
+    before any score comparison runs, same early-return shape as the
+    other two "never equippable here" checks. `OnTooltipItem` now captures
+    `itemMinLevel` from `GetItemInfo` instead of discarding it.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
