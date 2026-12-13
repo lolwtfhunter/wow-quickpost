@@ -1862,6 +1862,42 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     before any score comparison runs, same early-return shape as the
     other two "never equippable here" checks. `OnTooltipItem` now captures
     `itemMinLevel` from `GetItemInfo` instead of discarding it.
+- **v2.45: a ring with one empty candidate slot got no suggestion at all,
+  even though the other (filled) ring slot held something that outclassed
+  it badly** - reported with a screenshot of "Band of the Penitent" (a
+  level-61 Finger item, Soulbound, real vendor value), which Forever
+  Leveling BiS scored as a severe downgrade (-69%/-75%) against the
+  player's actual equipped gear, but which got no AH QuickSuggest box at
+  all. Root cause: `IsNotUsefulUpgrade`'s multi-slot loop (rings,
+  trinkets, 1h weapons) returned "useful" immediately the moment ANY one
+  candidate slot was empty, without ever checking the OTHER slot - so a
+  second ring slot sitting open gave any item, however bad, a free pass,
+  even with a much better ring equipped in the other slot right there to
+  compare against.
+  - Fix: the loop no longer short-circuits on an empty slot - it just
+    skips contributing a baseline FROM that slot, same as it already did
+    when deciding which of several FILLED slots to compare against (the
+    worse one). Only when every relevant slot is empty does it fall back
+    to "useful, nothing to compare against, fill the gap" - the behavior
+    for a true gear gap is unchanged; only the "one slot empty, one slot
+    filled with something much better" case is fixed.
+  - **Also added while addressing the user's broader ask to widen
+    suggestion coverage**: Relics (Librams/Idols/Totems/Sigils) were
+    never a supported equip-comparable category at all -
+    `GetCandidateSlotIDs("INVTYPE_RELIC")` returned nil (no entry in
+    `EQUIP_LOC_SLOT_NAMES`), so `IsNotUsefulUpgrade` treated every Relic
+    as "unsupported slot type, no opinion" and fell through to the
+    non-gear path - a nudge based purely on sell value, with no regard
+    for whether the Relic was actually good gear worth keeping. Added
+    `INVTYPE_RELIC = { "RangedSlot" }` (same numeric slot a hybrid
+    class's Relic occupies, already established by the v2.42 ranged-
+    weapon/Relic-slot fix) so Relics now go through the same equip-
+    comparison path as any other gear slot. Added the mirror-image of the
+    existing ranged-weapon-vs-Relic-slot guard: a Relic compared against
+    a class whose version of that slot actually holds a real ranged
+    weapon (Hunter/Warrior/Rogue etc.) is unconditionally "not useful",
+    symmetric with v2.42's "ranged weapon vs. a hybrid class's Relic
+    slot" check.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

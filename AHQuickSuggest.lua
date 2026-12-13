@@ -176,6 +176,7 @@ local EQUIP_LOC_SLOT_NAMES = {
     INVTYPE_HAND = { "HandsSlot" },
     INVTYPE_FINGER = { "Finger0Slot", "Finger1Slot" },
     INVTYPE_TRINKET = { "Trinket0Slot", "Trinket1Slot" },
+    INVTYPE_RELIC = { "RangedSlot" }, -- hybrid classes (Paladin/Druid/Shaman/DK) use this same slot number for Librams/Idols/Totems/Sigils instead of a ranged weapon - see RANGED_WEAPON_LOCS below
     INVTYPE_CLOAK = { "BackSlot" },
     INVTYPE_WEAPON = { "MainHandSlot", "SecondaryHandSlot" },
     INVTYPE_SHIELD = { "SecondaryHandSlot" },
@@ -361,9 +362,14 @@ end)
 -- ---------------------------------------------------------------------------
 -- The actual upgrade check. Returns true if link is NOT a useful upgrade
 -- over whatever's currently equipped in its slot(s) - false if it is, or if
--- there isn't enough information to have an opinion. An empty candidate
--- slot always counts as "yes, useful" - filling an empty slot is virtually
--- always worth it, no comparison needed.
+-- there isn't enough information to have an opinion. For a multi-slot
+-- category (rings/trinkets/1h weapons), an empty slot contributes no
+-- baseline of its own - it compares against whichever OTHER slot is
+-- filled instead, rather than assuming "any empty slot means useful". Only
+-- when EVERY relevant slot is empty does it fall back to "useful, nothing
+-- to compare against" - filling a true gap is always worth it, but a
+-- genuinely bad item shouldn't get a free pass just because the other slot
+-- happens to be open too.
 -- ---------------------------------------------------------------------------
 local UPGRADE_MARGIN = 0.92 -- must score below 92% of the equipped item to count as "not useful" - a deliberate margin so near-equal sidegrades are left for you to judge, not flagged as junk
 
@@ -380,6 +386,11 @@ local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, i
         if occupantLink and GetEquipLocOf(occupantLink) == "INVTYPE_RELIC" then
             return true -- this class's ranged slot is a Relic slot - a ranged weapon here is never usable, regardless of score
         end
+    elseif equipLoc == "INVTYPE_RELIC" then
+        local occupantLink = GetInventoryItemLink("player", slotIDs[1])
+        if occupantLink and RANGED_WEAPON_LOCS[GetEquipLocOf(occupantLink)] then
+            return true -- mirror image of the check above - this class's ranged slot holds a real ranged weapon, not a Relic slot, so a Relic here is never usable, regardless of score
+        end
     end
 
     if itemClassID == ARMOR_CLASS_ID and REAL_ARMOR_SUBCLASSES[itemSubClassID] then
@@ -393,14 +404,15 @@ local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, i
     local equippedScore
     for _, slotID in ipairs(slotIDs) do
         local equippedLink = GetInventoryItemLink("player", slotID)
-        if not equippedLink then
-            return false -- an empty relevant slot - always worth filling
-        end
-        local score = ComputeItemScore(equippedLink, focus)
-        if not equippedScore or score < equippedScore then
-            equippedScore = score -- compare against the worse of the filled slots, since that's the one you'd actually replace
+        if equippedLink then
+            local score = ComputeItemScore(equippedLink, focus)
+            if not equippedScore or score < equippedScore then
+                equippedScore = score -- compare against the worse of the FILLED slots, since that's the one you'd actually replace - an empty slot just contributes no baseline of its own, rather than forcing an immediate "useful" the moment any one slot happens to be open
+            end
         end
     end
+    -- Every relevant slot is empty (no baseline from any of them) - nothing
+    -- to compare against, so this one genuinely is always worth filling.
     if not equippedScore then return false end
 
     return ComputeItemScore(link, focus) < (equippedScore * UPGRADE_MARGIN)
