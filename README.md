@@ -351,6 +351,13 @@ else's gear, only items you actually own right now.
 - Purely informational - it never flags or sells anything itself. You
   still use AH QuickMail's/QuickVendor's own flag keys, or AH QuickPost's
   post key at the Auction House, to actually act on it.
+- **Didn't sell last time**: if a posted auction expires without selling,
+  Blizzard mails the item back to you - once you take it from the
+  mailbox, its tooltip gets an orange "Didn't sell last time" note (plus
+  the vendor price, for context) so you can consider vendoring it instead
+  of relisting blindly. Purely a nudge - you can still auction it again
+  any time, nothing about this restricts that. Dismiss it for a specific
+  item the same way as any other suggestion: the ignore key below.
 - **Ignore an item's suggestions**: hover any item and press the ignore
   key (default `INSERT`) to stop getting suggestions for that specific
   item - handy for something you're keeping on purpose but isn't worth

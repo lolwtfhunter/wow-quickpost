@@ -2152,6 +2152,72 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     upward into the icon/name instead of taking more room below. The Buy
     button's own anchor moved down to match, to leave room underneath a
     two-line price block without overlapping it.
+- **v2.51: "Didn't sell last time" tooltip note (AH QuickSuggest) for
+  items mailed back from an expired, unsold auction.** User's own framing
+  of the ask: tell them what didn't sell so they can CONSIDER vendoring
+  it, but never restrict re-auctioning it - purely informational, same
+  spirit as every other AH QuickSuggest note.
+  - **Detection, not tracking the post itself**: rather than hook AH
+    QuickPost's own posting code to remember what was listed, this
+    watches the MAILBOX instead - `CheckMailboxForUnsoldReturns`
+    (`AHQuickSuggest.lua`, registered on `MAIL_SHOW`/`MAIL_INBOX_UPDATE`)
+    scans `GetInboxHeaderInfo`/`GetInboxItem` for mail that has an item
+    attached, NO money attached, and a sender matching
+    `AUCTION_HOUSE_MAIL_SENDERS` (currently just `"Auction House"` - this
+    project's client is English-only so far; add other localized sender
+    strings here if that ever changes). This combination is reliable
+    because a SUCCESSFUL sale never mails the item back to the seller
+    (it goes to the buyer) - only an expired, unsold auction does, and
+    only without money attached (a sale mails money, never the item).
+    This also means the note works even for items posted before this
+    feature existed, and doesn't need to correlate with anything AH
+    QuickPost itself remembers positing.
+  - **Recorded per itemID, not per item instance** - ordinary items have
+    no stable per-instance identity this addon can read (no accessible
+    GUID), so `db.unsoldReturns[itemID]` is "at least N recent unsold
+    returns of this itemID," not "this exact stack." Accepted as an
+    honest limitation, same category as the Relic/stale-reference/
+    GetRealmName-type gaps already documented elsewhere in this file -
+    not worth chasing a per-instance identity for a purely informational
+    note.
+  - **Session-only de-dup (`seenUnsoldMail`), not persisted**: its only
+    job is to stop the same still-sitting mail from being counted again
+    on every later `MAIL_INBOX_UPDATE` while it's still unread/untaken -
+    keyed partly by mailbox INDEX, which is safe here because the key
+    only needs to stay stable while that exact mail stays at that exact
+    index (true until it's taken/deleted); it doesn't need to be a
+    globally stable ID. Never cleared, but self-bounded by the mailbox's
+    own small capacity - not worth adding cleanup logic for.
+  - **The note is checked independently of the existing upgrade/sell-
+    value suggestion logic**, not nested inside either branch -
+    `AddUnsoldReturnLine` runs unconditionally (after the usual `db.
+    enabled`/`db.ignored`/own-bags/item-info-cached gates) right before
+    `OnTooltipItem` branches into the gear vs. non-gear suggestion paths,
+    since "this itemID recently failed to sell" is a fact independent of
+    whether it's currently a useful upgrade or has resale value. Reuses
+    the existing "vendor" preset (orange) and the box-merge system
+    (`AHQuickShared.AddBoxedTooltipLine`/`HasOpenBoxThisPass`) - it can
+    combine into the same box as a "Flagged for..." line or a normal
+    suggestion, exactly like every other AHQuickSuggest/QuickMail/
+    QuickVendor box already does.
+  - **Dismissed via the EXISTING ignore key/list (`db.ignored`), not a
+    new per-item flag** - deliberate reuse rather than adding a second
+    per-item boolean table for a conceptually similar "stop telling me
+    this" action. A new Options-panel "Clear Tracking" button
+    (`AHQUICKSUGGEST_CLEAR_UNSOLD` popup) wipes `db.unsoldReturns`
+    entirely for a clean reset, separate from the ignore list.
+  - `/qs debug` gained one more printed line (the item's current
+    unsold-return count) for consistency with the rest of that command's
+    "show the real numbers" philosophy, even though this feature has no
+    complex decision tree of its own to debug.
+  - **Not yet verified in-game**: the exact sender string Blizzard uses
+    for this specific mail on this client ("Auction House" is the
+    assumed default) and whether this client's old-API mailbox ever
+    attaches a small residual amount of money alongside the returned
+    item in some edge case this heuristic doesn't anticipate. If the note
+    never appears after a real unsold-auction return, check the sender
+    string actually used (e.g. via `/dump GetInboxHeaderInfo(1)`) before
+    assuming something else is broken.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

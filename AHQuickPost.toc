@@ -3,7 +3,7 @@
 ## Title: AH QuickPost
 ## Notes: Hover an item at the Auction House and press a key to post it instantly - standalone, with a built-in live price scan, or using Auctionator/Auctioneer's price data if either is installed. Flag items anywhere with AH QuickMail's single default key (Mail/Auction, combined) and post them all from a streamlined Flagged for Auction window that opens with the Auction House, or mail them from a mailbox - or turn on Granular Mail/Auction Keybinds for separate Mail-only/Auction-only keys. Also includes AH QuickVendor (flag items anywhere, then auto-sell them to a vendor) and AH QuickSuggest (a quiet tooltip hint when bag gear isn't worth keeping). All four share one profile system - set up a profile once and apply it to as many characters as you like.
 ## Author: biggsir
-## Version: 2.50
+## Version: 2.51
 ## SavedVariables: AHQuickProfilesDB
 ## SavedVariables: AHQuickPostDB
 ## SavedVariables: AHQuickMailDB

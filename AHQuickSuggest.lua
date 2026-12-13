@@ -44,6 +44,7 @@ local function EnsureProfile(name)
     end
     if p.enabled == nil then p.enabled = true end
     p.ignored = p.ignored or {} -- [itemID] = true; see header comment above - reversible, not a permanent dismiss
+    p.unsoldReturns = p.unsoldReturns or {} -- [itemID] = count of recent unsold-auction mail returns seen for it (see the mailbox-detection section below)
     return p
 end
 
@@ -525,6 +526,65 @@ local function EvaluateSuggestion(link, itemID, vendorPrice)
     }
 end
 
+-- ---------------------------------------------------------------------------
+-- "Didn't sell last time" detection: when a posted auction expires without
+-- selling, Blizzard mails the item back to its original owner. A
+-- successful sale never does this - the item goes to the buyer, not back
+-- to you - so "mail from the Auction House, with an item attached and no
+-- money" is a reliable signal this specific mail is a returned-unsold
+-- item, not sale proceeds, an old-style outbid refund, or an unrelated
+-- player-to-player gift that happens to include an item.
+--
+-- Recorded per itemID, not per item instance - ordinary (non-unique)
+-- items have no stable per-instance identity this addon can read, so this
+-- is "at least N recent unsold returns of this itemID", not "this exact
+-- stack specifically". Purely informational either way: nothing here
+-- blocks re-auctioning or vendoring the item - the existing ignore key
+-- (INSERT by default) dismisses this note the same as any other
+-- suggestion, once the player's seen it and decided what to do.
+-- ---------------------------------------------------------------------------
+local AUCTION_HOUSE_MAIL_SENDERS = {
+    ["Auction House"] = true, -- this project's client is English-locale only so far - add other localized sender names here if this addon is ever used on a different one
+}
+
+-- Session-only de-dup (never persisted, never cleared) - its only job is
+-- to stop the SAME still-sitting piece of mail from being counted again
+-- on every later MAIL_INBOX_UPDATE while it's still unread/untaken, not to
+-- track mail across logins. The mailbox index is part of the key
+-- deliberately: as long as this exact mail stays at this exact index
+-- (true until it's taken or deleted), re-scans see the same key and skip;
+-- once it's gone, a different, later piece of mail landing at that same
+-- index with coincidentally identical sender/subject/itemID/count would
+-- be the only way to under-count - astronomically unlikely, and a safe
+-- failure direction for a purely informational suggestion anyway.
+local seenUnsoldMail = {}
+
+local function CheckMailboxForUnsoldReturns()
+    if not (GetInboxNumItems and GetInboxHeaderInfo and GetInboxItem) then return end
+    local numItems = GetInboxNumItems()
+    for i = 1, numItems do
+        local _, _, sender, subject, money, CODAmount, _, itemCount = GetInboxHeaderInfo(i)
+        if itemCount and itemCount > 0 and (not money or money == 0) and (not CODAmount or CODAmount == 0)
+            and sender and AUCTION_HOUSE_MAIL_SENDERS[sender] then
+            for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
+                local _, itemID, _, count = GetInboxItem(i, a)
+                if itemID then
+                    local key = ("%d|%s|%s|%d|%d"):format(i, sender, subject or "", itemID, count or 1)
+                    if not seenUnsoldMail[key] then
+                        seenUnsoldMail[key] = true
+                        db.unsoldReturns[itemID] = (db.unsoldReturns[itemID] or 0) + (count or 1)
+                    end
+                end
+            end
+        end
+    end
+end
+
+local mailWatcher = CreateFrame("Frame")
+mailWatcher:RegisterEvent("MAIL_SHOW")
+mailWatcher:RegisterEvent("MAIL_INBOX_UPDATE")
+mailWatcher:SetScript("OnEvent", CheckMailboxForUnsoldReturns)
+
 -- Suggestions always use the "auction" preset's blue, whether they're
 -- suggesting to vendor or to auction - the user asked for this explicitly:
 -- a vendor SUGGESTION in the same orange as AH QuickVendor's actual
@@ -533,6 +593,22 @@ end
 -- action it's suggesting; the icon (coin vs. gavel) still shows which
 -- action that is.
 local SUGGESTION_PRESET = "auction"
+
+-- Independent of the upgrade/sell-value suggestion below - this is a
+-- separate fact about the item ("this itemID recently failed to sell"),
+-- not a replacement for either suggestion, so it's checked and shown on
+-- its own rather than nested inside the gear/non-gear decision tree.
+-- Reuses the "vendor" preset (orange) since the whole point is nudging
+-- toward considering a vendor sale instead of relisting blindly.
+local function AddUnsoldReturnLine(tooltip, itemID, sellPrice)
+    local count = db.unsoldReturns[itemID]
+    if not count or count <= 0 then return end
+    local dim = AHQuickShared.HasOpenBoxThisPass(tooltip)
+    local value = (sellPrice and sellPrice > 0) and { label = "Vendor Price:", text = FormatMoneyAbs(sellPrice) } or nil
+    local label = count > 1 and ("Didn't sell last time (x%d) - consider vendoring"):format(count)
+        or "Didn't sell last time - consider vendoring"
+    AHQuickShared.AddBoxedTooltipLine(tooltip, "vendor", "Interface\\Icons\\INV_Letter_15", label, value, dim)
+end
 
 local function AddSuggestionLine(tooltip, isSoulbound, key, link, itemID, sellPrice)
     -- A soulbound item with no vendor value either can't be vendored (no
@@ -620,6 +696,12 @@ local function OnTooltipItem(tooltip)
         RetryOnItemInfoReceived(itemID)
         return
     end
+
+    -- Checked regardless of which branch below applies, or whether either
+    -- fires at all - "this itemID recently failed to sell" is true or not
+    -- independent of whether it's currently a useful upgrade or has resale
+    -- value, so it's not nested inside either suggestion path.
+    AddUnsoldReturnLine(tooltip, itemID, sellPrice)
 
     local key = GetBindingKey("AHQUICKVENDOR_TOGGLEFLAG")
     local slotIDs = equipLoc and equipLoc ~= "" and GetCandidateSlotIDs(equipLoc)
@@ -743,6 +825,12 @@ local function CountIgnored()
     return n
 end
 
+local function CountUnsoldReturns()
+    local n = 0
+    for _ in pairs(db.unsoldReturns) do n = n + 1 end
+    return n
+end
+
 local function BuildOptionsPanel()
     local outerPanel = CreateFrame("Frame")
     outerPanel.name = "Suggestions"
@@ -756,7 +844,7 @@ local function BuildOptionsPanel()
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     subtitle:SetWidth(520)
     subtitle:SetJustifyH("LEFT")
-    subtitle:SetText("Adds a bold, boxed tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable. An Auction House suggestion also shows how it compares to the vendor price (+/- gold) whenever Auctionator, Auctioneer, or AH QuickPost's own live price scan already has data for that item. Don't want a suggestion on a specific item? Hover it and press the ignore key below - reversible any time.")
+    subtitle:SetText("Adds a bold, boxed tooltip line to items in your own bags that aren't already flagged for mail or vendor - 'Vendor it' or 'Auction House', styled the same as AH QuickMail's/QuickVendor's own flagged lines. For equippable gear, this only fires if it's not a useful upgrade over what you already have equipped (a heuristic - item level and stats compared to your current gear - not a guarantee). For everything else (trade goods, consumables, junk, etc.), it fires on anything sellable that isn't flagged yet. Always worth a second look before selling something valuable. An Auction House suggestion also shows how it compares to the vendor price (+/- gold) whenever Auctionator, Auctioneer, or AH QuickPost's own live price scan already has data for that item. Separately, if a posted auction expires unsold and Blizzard mails the item back to you, its tooltip gets a 'Didn't sell last time' note once you take it from the mailbox - purely a nudge to consider vendoring it, never a restriction on auctioning it again. Don't want a suggestion (or that note) on a specific item? Hover it and press the ignore key below - reversible any time.")
 
     local profileListText, RefreshProfiles = AHQuickShared.BuildProfileSection(panel, subtitle,
         "AHQuickSuggestProfileDropdown", "AHQUICKSUGGEST", "AH QuickSuggest",
@@ -874,7 +962,7 @@ local function BuildOptionsPanel()
     -- The ignored list itself now lives in its own fixed-height nested
     -- scroll box (see AHQuickShared.BuildFlaggedItemsSection), so this no
     -- longer needs to grow with the ignored count like it used to.
-    local CONTENT_HEIGHT = 420
+    local CONTENT_HEIGHT = 520
     local function UpdateContentHeight()
         SetContentHeight(CONTENT_HEIGHT)
     end
@@ -915,6 +1003,39 @@ local function BuildOptionsPanel()
         end,
     })
 
+    local unsoldSep = AddSeparator(panel, ignoredListBottom)
+
+    local unsoldLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    unsoldLabel:SetPoint("TOPLEFT", unsoldSep, "BOTTOMLEFT", 0, -16)
+    local function RefreshUnsoldLabel()
+        unsoldLabel:SetText(("Items with a recent unsold-auction return (this profile): %d"):format(CountUnsoldReturns()))
+    end
+    RefreshUnsoldLabel()
+
+    local clearUnsoldButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clearUnsoldButton:SetSize(140, 24)
+    clearUnsoldButton:SetPoint("LEFT", unsoldLabel, "RIGHT", 12, 0)
+    clearUnsoldButton:SetText("Clear Tracking")
+
+    StaticPopupDialogs["AHQUICKSUGGEST_CLEAR_UNSOLD"] = {
+        text = "Clear unsold-auction-return tracking for all %d item(s) in profile '%s'? The 'Didn't sell last time' tooltip note won't show for any of them until a new one is detected.",
+        button1 = "Clear",
+        button2 = "Cancel",
+        OnAccept = function()
+            wipe(db.unsoldReturns)
+            RefreshUnsoldLabel()
+            print(PREFIX .. "Cleared unsold-auction-return tracking for this profile.")
+        end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    clearUnsoldButton:SetScript("OnClick", function()
+        StaticPopup_Show("AHQUICKSUGGEST_CLEAR_UNSOLD", CountUnsoldReturns(), AHQuickShared.GetActiveProfileName())
+    end)
+
+    local unsoldHelp = AddHelpText(panel, unsoldLabel,
+        "When a posted auction expires unsold, Blizzard mails the item back to you - once you take it from the mailbox, its tooltip gets a 'Didn't sell last time' note (orange, same box style as a Flagged/Suggestion line) so you can consider vendoring it instead. Purely informational - you can still auction it again any time. Dismiss the note for a specific item the same way as any other suggestion: hover it and press the ignore key above.",
+        unsoldLabel)
+
     local saveButton = CreateFrame("Button", nil, bottomBar, "UIPanelButtonTemplate")
     saveButton:SetSize(140, 26)
     saveButton:SetPoint("BOTTOMRIGHT", bottomBar, "BOTTOMRIGHT", -8, 5)
@@ -935,6 +1056,7 @@ local function BuildOptionsPanel()
         keyButton:SetText(CaptureKeyLabel(GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE")))
         ignoredLabel:SetText(("Ignored items (this profile): %d"):format(CountIgnored()))
         RefreshIgnoredList()
+        RefreshUnsoldLabel()
         UpdateContentHeight()
     end
     outerPanel:SetScript("OnShow", RefreshAll)
@@ -1016,6 +1138,7 @@ local function PrintItemDebug()
             tostring(AHQuickShared.IsItemFlagged("mail", itemID)), tostring(AHQuickShared.IsItemFlagged("vendor", itemID)),
             tostring(AHQuickShared.IsItemFlagged("auction", itemID)), tostring(AHQuickShared.IsItemFlagged("mailauction", itemID))))
     end
+    print(("  Unsold-auction-return count: %d"):format(db.unsoldReturns[itemID] or 0))
 
     local debugOut = {}
     local notUseful = IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, itemMinLevel, debugOut)
@@ -1069,6 +1192,7 @@ SlashCmdList["AHQUICKSUGGEST"] = function(msg)
     else
         print(PREFIX .. "Commands: /qs on | off | options | debug")
         print(PREFIX .. "Hover gear in your own bags - a short suggestion line appears on its tooltip if it isn't a useful upgrade over what you have equipped.")
+        print(PREFIX .. "An item mailed back from an expired, unsold auction also gets a 'Didn't sell last time' note once taken from the mailbox - a nudge to consider vendoring it, not a restriction on auctioning it again.")
         print(PREFIX .. ("Press %s on a hovered item to ignore/un-ignore suggestions for it specifically."):format(GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE") or "(unbound - set one in Options)"))
     end
 end
