@@ -373,22 +373,32 @@ end)
 -- ---------------------------------------------------------------------------
 local UPGRADE_MARGIN = 0.92 -- must score below 92% of the equipped item to count as "not useful" - a deliberate margin so near-equal sidegrades are left for you to judge, not flagged as junk
 
-local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, itemMinLevel)
+-- `debugOut`, if given, is a plain table this function fills in with every
+-- intermediate value it computed along the way (slot list, per-slot scores,
+-- focus/armor type, final threshold) - used only by the `/qs debug` slash
+-- command below so a reported "no suggestion" case can be checked against
+-- real numbers instead of guessed at from a screenshot. Never affects the
+-- actual decision; every normal caller passes nothing.
+local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, itemMinLevel, debugOut)
     local slotIDs = GetCandidateSlotIDs(equipLoc)
+    if debugOut then debugOut.slotIDs = slotIDs end
     if not slotIDs then return false end -- unsupported slot type - no opinion
 
     if itemMinLevel and itemMinLevel > 0 and UnitLevel("player") < itemMinLevel then
+        if debugOut then debugOut.reason = "below this item's own level requirement" end
         return true -- can't equip this at your current level, regardless of its stats - never useful right now
     end
 
     if RANGED_WEAPON_LOCS[equipLoc] then
         local occupantLink = GetInventoryItemLink("player", slotIDs[1])
         if occupantLink and GetEquipLocOf(occupantLink) == "INVTYPE_RELIC" then
+            if debugOut then debugOut.reason = "this class's ranged slot is a Relic slot" end
             return true -- this class's ranged slot is a Relic slot - a ranged weapon here is never usable, regardless of score
         end
     elseif equipLoc == "INVTYPE_RELIC" then
         local occupantLink = GetInventoryItemLink("player", slotIDs[1])
         if occupantLink and RANGED_WEAPON_LOCS[GetEquipLocOf(occupantLink)] then
+            if debugOut then debugOut.reason = "this class's ranged slot holds a real weapon, not a Relic" end
             return true -- mirror image of the check above - this class's ranged slot holds a real ranged weapon, not a Relic slot, so a Relic here is never usable, regardless of score
         end
     end
@@ -396,12 +406,14 @@ local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, i
     if itemClassID == ARMOR_CLASS_ID and REAL_ARMOR_SUBCLASSES[itemSubClassID] then
         local _, currentArmorType = GetMyGearProfile()
         if currentArmorType and currentArmorType ~= itemSubClassID then
+            if debugOut then debugOut.reason = "armor material you don't actually wear"; debugOut.myArmorType = currentArmorType end
             return true -- a material type you don't actually wear - never useful, regardless of level/stats
         end
     end
 
     local focus = GetMyGearProfile()
     local equippedScore
+    local slotDetails = debugOut and {}
     for _, slotID in ipairs(slotIDs) do
         local equippedLink = GetInventoryItemLink("player", slotID)
         if equippedLink then
@@ -409,13 +421,29 @@ local function IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, i
             if not equippedScore or score < equippedScore then
                 equippedScore = score -- compare against the worse of the FILLED slots, since that's the one you'd actually replace - an empty slot just contributes no baseline of its own, rather than forcing an immediate "useful" the moment any one slot happens to be open
             end
+            if slotDetails then table.insert(slotDetails, { link = equippedLink, score = score }) end
+        elseif slotDetails then
+            table.insert(slotDetails, { empty = true })
         end
+    end
+    if debugOut then
+        debugOut.focus = focus
+        debugOut.slotDetails = slotDetails
+        debugOut.equippedScore = equippedScore
     end
     -- Every relevant slot is empty (no baseline from any of them) - nothing
     -- to compare against, so this one genuinely is always worth filling.
-    if not equippedScore then return false end
+    if not equippedScore then
+        if debugOut then debugOut.reason = "every candidate slot is empty" end
+        return false
+    end
 
-    return ComputeItemScore(link, focus) < (equippedScore * UPGRADE_MARGIN)
+    local myScore = ComputeItemScore(link, focus)
+    if debugOut then
+        debugOut.myScore = myScore
+        debugOut.threshold = equippedScore * UPGRADE_MARGIN
+    end
+    return myScore < (equippedScore * UPGRADE_MARGIN)
 end
 
 -- ---------------------------------------------------------------------------
@@ -946,6 +974,81 @@ function AHQuickSuggest_OpenOptions()
 end
 
 -- ---------------------------------------------------------------------------
+-- `/qs debug` - prints exactly why the hovered item did or didn't get a
+-- suggestion, using the real IsNotUsefulUpgrade/EvaluateSuggestion logic
+-- (via IsNotUsefulUpgrade's optional debugOut table) rather than a second,
+-- separately-maintained copy of the decision - added after two separate
+-- "still not seeing a suggestion" reports that turned out to need exact
+-- numbers (what's actually equipped in each slot, what each side scored) to
+-- diagnose, rather than guessing from a tooltip screenshot each time.
+-- ---------------------------------------------------------------------------
+local function PrintItemDebug()
+    if not (GameTooltip and GameTooltip:IsShown()) then
+        print(WARN .. "Hover an item first, then type /qs debug.")
+        return
+    end
+    local _, link = GameTooltip:GetItem()
+    if not link then
+        print(WARN .. "No item under your cursor.")
+        return
+    end
+    local itemID = GetItemIDFromLink(link)
+    if not itemID then
+        print(ERR .. "Couldn't identify that item.")
+        return
+    end
+    local name, _, _, _, itemMinLevel, _, _, _, equipLoc, _, sellPrice, itemClassID, itemSubClassID, bindType = GetItemInfo(link)
+    if not name then
+        print(WARN .. "Item data isn't cached yet - hover it again in a moment and retry.")
+        return
+    end
+
+    print(PREFIX .. ("Debug: %s (id %d)"):format(name, itemID))
+    local bag, slot = FindOwnedBagSlot(itemID)
+    print(("  In your bags: %s | ignored: %s | equipLoc: %s | min level: %d | sell price: %s"):format(
+        bag and "yes" or "no (no opinion without this)", tostring(db.ignored[itemID] or false),
+        (equipLoc and equipLoc ~= "") and equipLoc or "(none)", itemMinLevel or 0, FormatMoneyAbs(sellPrice or 0)))
+    if bag then
+        print(("  Bound to you right now: %s"):format(tostring(IsBagItemBound(bag, slot, bindType))))
+    end
+    if AHQuickShared.IsItemFlagged then
+        print(("  Flagged - mail: %s | vendor: %s | auction: %s | combined: %s"):format(
+            tostring(AHQuickShared.IsItemFlagged("mail", itemID)), tostring(AHQuickShared.IsItemFlagged("vendor", itemID)),
+            tostring(AHQuickShared.IsItemFlagged("auction", itemID)), tostring(AHQuickShared.IsItemFlagged("mailauction", itemID))))
+    end
+
+    local debugOut = {}
+    local notUseful = IsNotUsefulUpgrade(link, equipLoc, itemClassID, itemSubClassID, itemMinLevel, debugOut)
+
+    if not debugOut.slotIDs then
+        print("  Not an equip-comparable slot type - the non-gear suggestion path applies instead (sell/market value only).")
+        local marketPrice = AHQuickShared.GetMarketPrice and AHQuickShared.GetMarketPrice(link, itemID)
+        print(("  Quest item: %s | vendor value: %s | market value: %s"):format(
+            tostring(itemClassID == QUEST_ITEM_CLASS_ID), tostring(sellPrice and sellPrice > 0),
+            tostring(marketPrice and marketPrice > 0)))
+        return
+    end
+
+    print(("  My stat focus: %s | my armor type: %s"):format(tostring(debugOut.focus), tostring(debugOut.myArmorType)))
+    if debugOut.slotDetails then
+        for i, entry in ipairs(debugOut.slotDetails) do
+            if entry.empty then
+                print(("  Candidate slot %d: empty"):format(i))
+            else
+                print(("  Candidate slot %d: %s (score %.1f)"):format(i, entry.link, entry.score))
+            end
+        end
+    end
+    if debugOut.myScore then
+        print(("  This item's score: %.1f | comparison baseline: %.1f | must score below: %.1f (margin %.0f%%)"):format(
+            debugOut.myScore, debugOut.equippedScore or 0, debugOut.threshold or 0, UPGRADE_MARGIN * 100))
+    end
+    print(("  Verdict: %s%s"):format(
+        notUseful and "NOT a useful upgrade - suggestion should show" or "IS a useful upgrade - no suggestion",
+        debugOut.reason and (" (" .. debugOut.reason .. ")") or ""))
+end
+
+-- ---------------------------------------------------------------------------
 -- Slash commands
 -- ---------------------------------------------------------------------------
 SLASH_AHQUICKSUGGEST1 = "/ahqs"
@@ -960,8 +1063,11 @@ SlashCmdList["AHQUICKSUGGEST"] = function(msg)
     elseif cmd == "options" or cmd == "config" then
         AHQuickSuggest_OpenOptions()
 
+    elseif cmd == "debug" then
+        PrintItemDebug()
+
     else
-        print(PREFIX .. "Commands: /qs on | off | options")
+        print(PREFIX .. "Commands: /qs on | off | options | debug")
         print(PREFIX .. "Hover gear in your own bags - a short suggestion line appears on its tooltip if it isn't a useful upgrade over what you have equipped.")
         print(PREFIX .. ("Press %s on a hovered item to ignore/un-ignore suggestions for it specifically."):format(GetBindingKey("AHQUICKSUGGEST_TOGGLEIGNORE") or "(unbound - set one in Options)"))
     end

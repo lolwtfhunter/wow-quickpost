@@ -1898,6 +1898,31 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     weapon (Hunter/Warrior/Rogue etc.) is unconditionally "not useful",
     symmetric with v2.42's "ranged weapon vs. a hybrid class's Relic
     slot" check.
+- **v2.46: added `/qs debug` after a second "still not seeing a suggestion"
+  report** (two screenshots: a ring the user's own BiS addon scored as a
+  clear downgrade, plus an unrelated BoE belt with strong Auction House
+  value but only a ~1% stat difference) - rather than keep diagnosing from
+  tooltip screenshots alone, `IsNotUsefulUpgrade` gained an optional
+  `debugOut` table parameter it fills in with every intermediate value
+  (candidate slots and what's equipped in each with their scores, inferred
+  stat focus/armor type, the hovered item's own score, the exact
+  threshold) without changing its actual decision for any normal caller -
+  `/qs debug` (hover an item, then run it) calls it with that table and
+  prints the real numbers plus a plain-English verdict and reason. Use
+  this first the next time a suggestion looks wrong, instead of guessing
+  from a screenshot - it reuses the exact same decision path, so it can't
+  drift out of sync with what actually happens.
+  - The second screenshot (BoE belt, near-even stat sidegrade, big AH
+    value) is **not yet addressed** - it may be working as designed
+    (`UPGRADE_MARGIN`'s own comment: "near-equal sidegrades are left for
+    you to judge, not flagged as junk"), or the user may want a *new*
+    signal: an unbound item that's only a marginal/sidegrade upgrade but
+    has strong resale value could still be worth a "sell it, you can
+    always rebuy later" nudge, which nothing in this file currently does -
+    gear suggestions are gated entirely on IsNotUsefulUpgrade today, with
+    no secondary path for "useful, but maybe not worth keeping anyway
+    given its value." Confirm which of these it is before changing
+    anything here - don't assume it's a bug.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added

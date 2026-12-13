@@ -346,6 +346,7 @@ else's gear, only items you actually own right now.
 ### Commands
 
 - `/qs on` / `/qs off` - turn tooltip suggestions on or off for the current profile.
+- `/qs debug` - hover an item first, then run this to print exactly why it did or didn't get a suggestion (equip slots, what's in each, computed scores, the final verdict) - useful for reporting a case that looks wrong.
 - `/qs options` - open the Options panel.
 
 `/ahqs` also works as an alias for `/qs`.
