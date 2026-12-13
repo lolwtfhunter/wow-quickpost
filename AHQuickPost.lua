@@ -370,6 +370,16 @@ local function GetBaitInfo(itemID)
     return nil
 end
 
+-- How many units/listings Buy All would actually buy - a commodity's own
+-- quantity, or one per cached individual-auction ID. Shared by every
+-- place that needs to show or compute an estimated total cost, so the
+-- count used for that estimate can never drift from what Buy All itself
+-- would act on.
+local function GetBaitQuantity(info)
+    if info.isCommodity then return info.cheapQty end
+    return info.auctionIDs and #info.auctionIDs or 1
+end
+
 local scanFrame
 if NewAH then
     scanFrame = CreateFrame("Frame")
@@ -601,6 +611,15 @@ local function BuyAllBaitListings(itemID)
         end
         local request = { itemID = itemID, quantity = info.cheapQty }
         pendingCommodityPurchase = request
+        -- Immediate feedback from our own cached price, shown before the
+        -- confirmation popup - requesting the live quote isn't always
+        -- instant, and the user asked to see an estimated total as soon
+        -- as the spending step comes up, not only once the quote lands.
+        -- The popup itself still uses the server's own live-quoted total,
+        -- not this estimate, once it arrives.
+        local name = GetItemInfo(itemID) or ("item " .. itemID)
+        print(PREFIX .. ("Requesting a purchase quote for %d x %s (estimated total ~%s)..."):format(
+            info.cheapQty, name, FormatMoney(info.cheapPrice * info.cheapQty)))
         local ok = pcall(C_AuctionHouse.StartCommoditiesPurchase, itemID, info.cheapQty)
         if not ok then
             pendingCommodityPurchase = nil
@@ -1281,8 +1300,9 @@ local function RefreshDetailsPanel(entry)
 
     local bait = GetBaitInfo(entry.itemID)
     if bait then
-        w.baitText:SetText(("|cffffd200Bait listings detected:|r %s each (normal ~%s) - buying these up is a real arbitrage opportunity."):format(
-            FormatMoney(bait.cheapPrice), FormatMoney(bait.normalPrice)))
+        local baitQty = GetBaitQuantity(bait)
+        w.baitText:SetText(("|cffffd200Bait listings detected:|r x%d at %s each (normal ~%s) - est. total %s to buy out, a real arbitrage opportunity."):format(
+            baitQty, FormatMoney(bait.cheapPrice), FormatMoney(bait.normalPrice), FormatMoney(bait.cheapPrice * baitQty)))
     else
         w.baitText:SetText("")
     end
@@ -1462,7 +1482,7 @@ end
 -- which re-reads GetBaitInfo fresh rather than trusting this row's
 -- possibly-stale display.
 local baitRowPool = {}
-local BAIT_ROW_HEIGHT = 58
+local BAIT_ROW_HEIGHT = 72
 
 local function GetBaitRow(i)
     local row = baitRowPool[i]
@@ -1481,14 +1501,19 @@ local function GetBaitRow(i)
     row.text:SetJustifyH("LEFT")
     row.text:SetWordWrap(false)
 
-    row.priceText = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.priceText:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 6, 1)
+    -- Anchored to grow DOWN from the name (not up from the icon's own
+    -- bottom) - the estimated-total text is long enough to sometimes wrap
+    -- to two lines, and growing upward from a bottom anchor would push
+    -- it back into the icon/name instead of just taking more room below.
+    row.priceText = row:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    row.priceText:SetPoint("TOPLEFT", row.text, "BOTTOMLEFT", 0, -2)
     row.priceText:SetPoint("RIGHT", row, "RIGHT", -2, 0)
     row.priceText:SetJustifyH("LEFT")
+    row.priceText:SetWordWrap(true)
 
     row.buyButton = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
     row.buyButton:SetSize(LIST_WIDTH - 2, 18)
-    row.buyButton:SetPoint("TOPLEFT", row.icon, "BOTTOMLEFT", 0, -6)
+    row.buyButton:SetPoint("TOPLEFT", row.icon, "BOTTOMLEFT", 0, -16)
     row.buyButton:SetText("Buy All (bait)")
     row.buyButton:SetScript("OnClick", function(self) BuyAllBaitListings(self.itemID) end)
 
@@ -1518,10 +1543,11 @@ RefreshBaitTab = function()
         row.itemID = e.itemID
         row.buyButton.itemID = e.itemID
         local name, _, _, _, _, _, _, _, _, texture = GetItemInfo(e.itemID)
-        local count = e.info.isCommodity and e.info.cheapQty or (e.info.auctionIDs and #e.info.auctionIDs or 1)
+        local count = GetBaitQuantity(e.info)
         row.icon:SetTexture(texture or 134400)
         row.text:SetText(name or ("item " .. e.itemID))
-        row.priceText:SetText(("x%d at %s each (normal ~%s)"):format(count, FormatMoney(e.info.cheapPrice), FormatMoney(e.info.normalPrice)))
+        row.priceText:SetText(("x%d at %s each (normal ~%s) - est. total %s"):format(
+            count, FormatMoney(e.info.cheapPrice), FormatMoney(e.info.normalPrice), FormatMoney(e.info.cheapPrice * count)))
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", prevAnchor, "BOTTOMLEFT", 0, i == 1 and 0 or -2)
         row:Show()

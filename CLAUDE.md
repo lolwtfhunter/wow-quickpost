@@ -2126,6 +2126,32 @@ piece is the upgrade heuristic itself, in `AHQuickSuggest.lua`.
     `RefreshBaitTab` forward-declaration move above, different mechanism.
   - Row height in the Bait Auctions tab grew 40 -> 58 to fit the new Buy
     button below the icon/name/price text.
+- **v2.50: an estimated total cost shows everywhere bait buying comes up,
+  not just inside the confirmation popup** - the user asked for this
+  explicitly after v2.49 shipped. `GetBaitQuantity(info)` (new, right
+  after `GetBaitInfo`) is the one place "how many units/listings would
+  Buy All actually act on" is computed - a commodity's own quantity, or
+  one per cached auctionID - shared by every display site so the number
+  shown can never drift from what Buy All itself would do.
+  - The Flagged tab's `baitText` line and each Bait Auctions tab row's
+    `priceText` both now show `x<qty> at <price> each ... est. total
+    <qty*price>`, not just the per-unit price - visible before the
+    player ever clicks Buy, not only after.
+  - For commodities specifically, there's also a visible gap between
+    clicking Buy and the confirmation popup appearing (waiting on the
+    live `COMMODITY_PRICE_UPDATED` quote) - `BuyAllBaitListings` now
+    prints an immediate estimated total from the cached bait price the
+    moment the purchase is requested, before that quote arrives. The
+    popup itself still uses the server's own live-quoted total once it
+    lands, not this estimate - this print is purely so the player sees
+    a number right away instead of a silent pause.
+  - Bait Auctions tab row height grew 58 -> 72 and `priceText`'s anchor
+    changed from growing *up* off the icon's own bottom edge to growing
+    *down* off the item name - the longer estimated-total text can wrap
+    to two lines now, and the old bottom-anchored setup would have grown
+    upward into the icon/name instead of taking more room below. The Buy
+    button's own anchor moved down to match, to leave room underneath a
+    two-line price block without overlapping it.
 - **Don't forget the CurseForge packaging step** (see "CurseForge release
   process" above) - adding this file as a fourth one was the exact mistake
   that's bitten this project twice before; `AHQuickSuggest.lua` was added
